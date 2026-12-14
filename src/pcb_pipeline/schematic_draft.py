@@ -8,7 +8,8 @@ format on save). This module adds what a readable, reviewable draft needs:
 - every connection drawn as a short wire stub leaving the pin, ending on a power symbol
   (rails), a global label (nets used on several sheets) or a local label (nets of one sheet),
   so the user can drag parts in KiCad (G) without breaking anything;
-- MPN, Voltage, LCSC and other fields on every part, so the pipeline rules can run.
+- MPN, Voltage, LCSC and other fields on every part, so the pipeline rules can run;
+- a photo of each connector next to its symbol (`connector_photo`, photos in kicad/photos, see photos.py).
 
 The drafter creates a sheet once. Later changes are targeted edits of the existing file
 (load, change, save), so the positions the user set in KiCad are kept.
@@ -33,7 +34,8 @@ STUB = 5.08
 
 
 def snap(v: float) -> float:
-    return round(v / GRID) * GRID
+    # rounded so that two points snapped from different float paths compare equal (T junctions)
+    return round(round(v / GRID) * GRID, 4)
 
 
 def _rot(v: tuple[float, float], deg: float) -> tuple[float, float]:
@@ -91,6 +93,7 @@ class Sheet:
     group_of: dict = field(default_factory=dict)   # ref / owner -> group
     current: str | None = None
     segments: list = field(default_factory=list)   # (p, q, net, owner) of every wire
+    images: list = field(default_factory=list)     # (png bytes, centre, scale)
 
     def part(self, lib_id: str, ref: str, value: str, at: tuple[float, float], footprint: str = "",
              rotation: float = 0, mpn: str = "", fields: str = "auto", **fields_):
@@ -117,7 +120,8 @@ class Sheet:
         self.groups[title] = title
 
     def pin_point(self, ref: str, pin: str | int) -> tuple[float, float]:
-        return self._outward(ref, str(pin))[0]
+        x, y = self._outward(ref, str(pin))[0]
+        return round(x, 4), round(y, 4)
 
     def wire(self, a, b, net: str, via=(), route: str = "hv"):
         """Orthogonal wire between two pins ((ref, pin)) or points ((x, y)), through optional via points.
@@ -190,6 +194,61 @@ class Sheet:
             self.boxes.append((f"note:{line[:12]}", text_box(line, pos, size, 0, "center"), "note"))
             if self.current:
                 self.group_of[f"note:{line[:12]}"] = self.current
+
+    # ---- photos ----
+    def image(self, path: Path | str, at: tuple[float, float], width: float = 15.24, caption: str = ""):
+        """Picture centred on `at`, `width` mm wide, optional caption under it; boxed for the overlap check."""
+        from . import photos
+        png = photos.to_png(Path(path).read_bytes())
+        wpx, hpx = photos.png_size(png)
+        native = wpx / photos.DPI * 25.4                # mm at scale 1
+        scale = round(width / native, 4)
+        h = hpx / photos.DPI * 25.4 * scale
+        x, y = snap(at[0]), snap(at[1])
+        own = f"img:{len(self.images)}"
+        self.images.append((png, (x, y), scale))
+        self.boxes.append((f"photo {Path(path).stem}", (x - width / 2, y - h / 2, x + width / 2, y + h / 2), own))
+        if self.current:
+            self.group_of[own] = self.current
+        if caption:
+            pos = (x, snap(y + h / 2 + 1.27))
+            self.sch.add_text(caption, pos, size=1.0)
+            self.boxes.append((f"caption {caption}", text_box(caption, pos, 1.0, 0, "center"), own))
+        return (x - width / 2, y - h / 2, x + width / 2, y + h / 2)
+
+    def connector_photo(self, ref: str, mpn: str, at: tuple[float, float] | None = None, width: float = 15.24,
+                        side: str = "right", gap: float = 5.08):
+        """Photo of a connector beside its symbol (drafting rule: every connector shows its part).
+
+        `at` is the photo centre; by default the photo sits `gap` mm to the `side` (right, left,
+        above, below) of the symbol body, outside its fields. A part without a photo in
+        Project.photos_dir is recorded in Project.missing_photos and nothing is drawn.
+        """
+        from . import photos
+        path = photos.find_photo(self.project.photos_dir, mpn)
+        if not path:
+            self.project.missing_photos.setdefault(mpn, []).append(ref)
+            return None
+        if at is None:
+            p = self.placed[ref]
+            x0, y0, x1, y1 = screen_box(p.lib_id, p.at, p.rotation)
+            tw = max(len(ref), len(p.value)) * 1.27 * CHAR_W + 1.0     # Reference / Value text beside the body
+            if p.fields in ("right", "corners", "bottomright", "auto"):
+                x1 += tw
+            elif p.fields == "left":
+                x0 -= tw
+            elif p.fields in ("top", "bottom"):              # centred texts: may stick out on both sides
+                cx = (x0 + x1) / 2
+                x0, x1 = min(x0, cx - tw / 2), max(x1, cx + tw / 2)
+                if p.fields == "top":
+                    y0 -= 4.0
+                else:
+                    y1 += 4.0
+            wpx, hpx = photos.png_size(photos.to_png(path.read_bytes()))
+            h = width * hpx / wpx
+            at = {"right": (x1 + gap + width / 2, (y0 + y1) / 2), "left": (x0 - gap - width / 2, (y0 + y1) / 2),
+                  "above": ((x0 + x1) / 2, y0 - gap - h / 2), "below": ((x0 + x1) / 2, y1 + gap + h / 2)}[side]
+        return self.image(path, at, width, caption=mpn)
 
     # ---- geometry ----
     def _outward(self, ref: str, pin: str) -> tuple[tuple[float, float], tuple[int, int]]:
@@ -484,6 +543,8 @@ class Project:
         self.stub = stub
         self._pos = 0
         self.pwr = 0
+        self.photos_dir = self.dir / "photos"           # <MPN>.png, see photos.py
+        self.missing_photos: dict[str, list[str]] = {}  # MPN -> connector refs without a photo
 
     def page(self, title: str = "") -> Sheet:
         """Flat project: everything on the root page (small boards)."""
@@ -517,6 +578,7 @@ class Project:
             gl = self.flat.draw(power, forced, self.power_lib)
             self.root.save(str(root_path))
             _inject_global_labels(root_path, gl)
+            _inject_images(root_path, self.flat.images)
             _tidy_properties(root_path)
             _fix_label_justify(root_path)
             _place_fields(root_path, self.flat.field_pos)
@@ -534,6 +596,7 @@ class Project:
                 path = self.dir / f"{s.name}.kicad_sch"
                 s.sch.save(str(path))
                 _inject_global_labels(path, gl)
+                _inject_images(path, s.images)
                 _tidy_properties(path)
                 _fix_label_justify(path)
                 _place_fields(path, s.field_pos)
@@ -603,6 +666,26 @@ def _inject_global_labels(path: Path, labels: list[tuple[str, float, float, int]
             f'\t(global_label "{name}"\n\t\t(shape bidirectional)\n\t\t(at {x:g} {y:g} {rot})\n'
             f'\t\t(fields_autoplaced yes)\n\t\t(effects\n\t\t\t(font\n\t\t\t\t(size 1.27 1.27)\n\t\t\t)\n'
             f'\t\t\t(justify {just})\n\t\t)\n\t\t(uuid "{_uuid.uuid4()}")\n\t)\n')
+    i = text.rfind("(sheet_instances")
+    if i < 0:
+        i = text.rstrip().rfind(")")
+    else:
+        i = text.rfind("\n", 0, i) + 1
+    path.write_text(text[:i] + "".join(blocks) + text[i:], encoding="utf-8")
+
+
+def _inject_images(path: Path, images: list[tuple[bytes, tuple[float, float], float]]):
+    """kicad-sch-api 0.5.x has no images: write (image ...) blocks with the PNG as base64 (KiCad format)."""
+    if not images:
+        return
+    import base64
+    text = path.read_text(encoding="utf-8")
+    blocks = []
+    for png, (x, y), scale in images:
+        b64 = base64.b64encode(png).decode("ascii")
+        chunks = "\n".join(f'\t\t\t"{b64[i:i + 76]}"' for i in range(0, len(b64), 76))
+        blocks.append(f'\t(image\n\t\t(at {x:g} {y:g})\n\t\t(scale {scale:g})\n\t\t(uuid "{_uuid.uuid4()}")\n'
+                      f'\t\t(data\n{chunks}\n\t\t)\n\t)\n')
     i = text.rfind("(sheet_instances")
     if i < 0:
         i = text.rstrip().rfind(")")

@@ -100,6 +100,27 @@ prj.save()
    `Project.issues()` checks it. Plan the page as rows of blocks; the bottom-right corner
    is the title block.
 
+## Layout rule, connector photos (from the user, FRONT_BOARD review, 2026-12-14)
+8. **A photo next to every connector.** Each connector symbol has a small photo of the part
+   (about 15 mm wide) beside it, inside its block, with the part number under it, so the
+   reader knows which plug goes where. `s.connector_photo(ref, mpn, side="right")` places it
+   outside the symbol fields; `Project.issues()` checks it like any other item.
+   - Photos live in `kicad/photos/<MPN>.png`, one per part number, and
+     `kicad/photos/sources.yaml` records where each came from. Before drafting, run
+     `pcb-pipeline photo missing --sch kicad/<BOARD>.kicad_sch` (or list the connector MPNs of
+     the spec) and fetch each missing one with
+     `pcb-pipeline photo add "<MPN>" <image URL> --page <product page>`: the manufacturer page
+     first, then a distributor that serves the image file directly (LCSC product pages point
+     to `assets.lcsc.com/images/lcsc/900x900/...jpg`; Mouser, TME). DigiKey and some
+     manufacturer sites refuse automated downloads.
+   - LCSC photos show a small part on a cm grid: add them with `--crop 0.7` (the part fills
+     the photo, the grid stays for scale), then check that the crop did not cut the part.
+   - Look at every photo before using it (right part, right pin count). A photo of another
+     size of the same series is not acceptable.
+   - A part without a photo is listed in `Project.missing_photos`: tell the user which ones,
+     with the product page, so they can add the file (`pcb-pipeline photo add "<MPN>" <file>`).
+     A missing photo does not block the draft.
+
 ## Rules
 - A value without a source is not drafted: it comes from a component sheet (with its page),
   the spec, a calculation by the pipeline, or the user. Unknown values are written `TBD`

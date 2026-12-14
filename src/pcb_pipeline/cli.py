@@ -166,6 +166,25 @@ def cmd_fetch_datasheets(args) -> int:
     return 1 if res.missing else 0
 
 
+def cmd_photo(args) -> int:
+    from . import photos
+    folder = Path(args.dir)
+    if args.action == "add":
+        if not args.mpn or not args.source:
+            raise RuntimeError("photo add needs MPN and SOURCE (URL of the image file, or a local file)")
+        path = photos.add_photo(folder, args.mpn, args.source, page=args.page or "", crop=args.crop)
+        print(f"wrote {path} (source recorded in {folder / 'sources.yaml'})")
+        return 0
+    sch = Path(args.sch) if args.sch else next(iter(sorted(folder.parent.glob("*.kicad_sch"))), None)
+    if not sch:
+        raise RuntimeError("no .kicad_sch found: give --sch")
+    miss = photos.missing(sch, folder)
+    for mpn, refs in sorted(miss.items()):
+        print(f"  missing  {mpn} ({', '.join(refs)}): pcb-pipeline photo add \"{mpn}\" <image URL or file>")
+    print(f"{len(miss)} connector part(s) without a photo in {folder}")
+    return 1 if miss else 0
+
+
 def cmd_render_spec(args) -> int:
     path = Path(args.spec)
     spec = load_spec(path)
@@ -350,6 +369,17 @@ def main(argv: list[str] | None = None) -> int:
     fd.add_argument("--timeout", type=float, default=30.0)
     fd.add_argument("--offline", action="store_true", help="only register PDFs already on disk")
     fd.set_defaults(fn=cmd_fetch_datasheets)
+
+    ph = sub.add_parser("photo", help="connector photos for the schematic (kicad/photos/<MPN>.png)")
+    ph.add_argument("action", choices=["add", "missing"])
+    ph.add_argument("mpn", nargs="?")
+    ph.add_argument("source", nargs="?", help="URL of the image file, or a local file")
+    ph.add_argument("--dir", default="kicad/photos", help="photo folder (default kicad/photos)")
+    ph.add_argument("--sch", help="schematic to read the connectors from (default: the .kicad_sch next to --dir)")
+    ph.add_argument("--page", help="product page the image came from (recorded in sources.yaml)")
+    ph.add_argument("--crop", type=float, default=1.0,
+                    help="keep this centred fraction of the image (0.7 for LCSC photos on their cm grid)")
+    ph.set_defaults(fn=cmd_photo)
 
     rs = sub.add_parser("render-spec", help="render the spec to Markdown and PDF")
     rs.add_argument("spec")

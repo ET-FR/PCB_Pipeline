@@ -129,3 +129,13 @@ def test_short_between_nets_is_reported(tmp_path):
     s.wire((63.5, 50.8), (63.5, 63.5), "B")                          # ends on the middle of net A
     prj.save()
     assert any("short" in b for _, _, b in prj.issues())
+
+
+def test_snap_is_exact_for_t_junctions():
+    """A wire end snapped from a computed point must equal the same grid point reached by another
+    float path, or _junctions() misses the T (FRONT_BOARD B, 2026-12-14: 167.64 vs 167.64000000000001)."""
+    from pcb_pipeline.schematic_draft import snap
+    for k in range(-400, 400):
+        g = k * 1.27
+        assert snap(g) == snap(g + 1e-9) == snap(g - 1e-9) == round(g, 4)
+    assert snap(132 * 1.27) == snap(167.64)
