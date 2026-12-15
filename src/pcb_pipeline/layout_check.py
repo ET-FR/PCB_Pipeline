@@ -18,6 +18,8 @@ Rules (parameters in `LayoutRules`):
 - LAY silk: every connector with a `silk_label` in the spec has that text on the silkscreen within
   `silk_mm` of its courtyard; the board name and revision ("<name> Rev <revision>") are printed;
   a logo footprint (reference LOGO*) is on the board when the spec gives `mechanical.silkscreen.logo`.
+- LAY rules: the net class patterns of the .kicad_pro match the spec net classes (KiCad 10 on
+  Windows rewrote the project file with stale patterns when it closed; fix: layout-init --rules-only).
 - DRC: the KiCad DRC violations, grouped by type.
 """
 
@@ -292,6 +294,22 @@ def check_silkscreen(board: dict, spec: dict, findings: Findings, rules: LayoutR
                        "summary": "no LOGO footprint"}], "layout", suggestion="run pcb-pipeline silkscreen")
 
 
+def check_project_rules(pro: Path, spec: dict, findings: Findings):
+    """LAY rules: every spec net class member is assigned to its class in the project file."""
+    if not pro.exists():
+        return
+    pats = {(p["pattern"].lstrip("/"), p["netclass"])
+            for p in json.loads(pro.read_text(encoding="utf-8")).get("net_settings", {}).get("netclass_patterns", []) or []}
+    want = {(n.lstrip("/"), nc["name"]) for nc in spec.get("design_rules", {}).get("net_classes", []) for n in nc.get("nets", [])}
+    missing, extra = sorted(want - pats), sorted(p for p in pats - want if p[1] in {w[1] for w in want})
+    if missing or extra:
+        findings.add("LAY", "major", f"project net classes differ from the spec ({len(missing)} missing, {len(extra)} unknown)",
+                     ["board"], [{"kind": "spec", "rule_id": "LAY-RULES", "spec_path": "design_rules/net_classes",
+                                  "summary": ("missing " + ", ".join(f"{n}->{c}" for n, c in missing[:6]) +
+                                              ("; unknown " + ", ".join(f"{n}->{c}" for n, c in extra[:6]) if extra else ""))[:300]}],
+                     "layout", suggestion="pcb-pipeline layout-init --rules-only (close KiCad first, it rewrites the file)")
+
+
 def _chains(tracks: list[dict]) -> list[list[dict]]:
     """Connected groups of track segments (shared end points)."""
     key = lambda p: (round(p[0], 3), round(p[1], 3))
@@ -348,6 +366,7 @@ def run_layout_check(kdir: Path, name: str, spec: dict, kicad_cli: str, out: Pat
     check_layout(board, comps, pintypes, schematic_blocks(sch), spec, findings, rules)
     check_angles(board, findings, rules)
     check_silkscreen(board, spec, findings, rules)
+    check_project_rules(kdir / f"{name}.kicad_pro", spec, findings)
     report = run_drc(pcb, kicad_cli, out / "drc.json")
     add_drc(report, findings)
     doc = findings.to_doc()

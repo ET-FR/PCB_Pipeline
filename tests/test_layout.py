@@ -197,3 +197,40 @@ def test_outline_only_rounds_the_corners(tmp_path):
     assert sum(e.startswith("arc") for e in edge) == 4 and sum(e.startswith("line") for e in edge) == 4
     rep = ld.run_drc(tmp_path / "O.kicad_pcb", KICAD_CLI, tmp_path / "drc.json", parity=False)
     assert "invalid_outline" not in ld.drc_summary(rep)
+
+
+def test_project_rules_drift_is_reported(tmp_path):
+    spec = {"design_rules": {"net_classes": [{"name": "Pump", "nets": ["/PUMP_SW", "12V_PUMP"]}]}}
+    pro = tmp_path / "B.kicad_pro"
+    pro.write_text(json.dumps({"net_settings": {"netclass_patterns": [{"pattern": "/PUMP_SW", "netclass": "Pump"},
+                                                                       {"pattern": "PUMP_GND", "netclass": "Pump"}]}}))
+    f = Findings("t")
+    lc.check_project_rules(pro, spec, f)
+    assert [x["title"] for x in f.items] == ["project net classes differ from the spec (1 missing, 1 unknown)"]
+
+
+@pytest.mark.skipif(not KICAD_CLI, reason="KiCad not installed")
+def test_layout_post_cuts_a_90_degree_corner(tmp_path):
+    import subprocess
+    from pcb_pipeline.layout_post import run_layout_post
+    prj = sd.Project(tmp_path, "P", power_nets={"GND": "power:GND", "+5V": "power:+5V"}, paper="A4")
+    s = prj.page()
+    s.part("Device:R", "R1", "1k", (101.6, 60.96), "Resistor_SMD:R_0603_1608Metric", mpn="X")
+    s.pins("R1", {"1": "+5V", "2": "GND"})
+    prj.save()
+    pcb = ld.layout_init(tmp_path, "P", SPEC, KICAD_CLI)
+    py = ld.kicad_python(KICAD_CLI)
+    add = tmp_path / "add.py"
+    add.write_text("import pcbnew, sys\nb = pcbnew.LoadBoard(sys.argv[1]); mm = pcbnew.FromMM\n"
+                   "for (x0, y0), (x1, y1) in (((10, 10), (20, 10)), ((20, 10), (20, 20))):\n"
+                   "    t = pcbnew.PCB_TRACK(b); t.SetStart(pcbnew.VECTOR2I(mm(x0), mm(y0)));"
+                   " t.SetEnd(pcbnew.VECTOR2I(mm(x1), mm(y1))); t.SetWidth(mm(0.25)); t.SetLayer(pcbnew.F_Cu);"
+                   " t.SetNet(b.FindNet('+5V')); b.Add(t)\n"
+                   "pcbnew.SaveBoard(sys.argv[1], b)\n", encoding="utf-8")
+    subprocess.run([py, str(add), str(pcb)], check=True, capture_output=True)
+    rep = run_layout_post(tmp_path, "P", py)
+    assert rep["corners"] == 1 and rep["corners_left"] == []
+    board = lc.read_board(pcb, KICAD_CLI)
+    f = Findings("t")
+    lc.check_angles(board, f)
+    assert f.items == []

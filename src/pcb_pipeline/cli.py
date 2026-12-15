@@ -348,6 +348,22 @@ def cmd_layout_check(args) -> int:
     return 1 if _fails(doc, args.fail_on) else 0
 
 
+def cmd_layout_post(args) -> int:
+    from .layout_draft import kicad_python
+    from .layout_post import run_layout_post
+
+    kdir = Path(args.kicad)
+    name = _board_name(kdir, args.name)
+    rep = run_layout_post(kdir, name, kicad_python(_kicad_cli(args)), clearance=args.clearance)
+    print(f"micro segments merged: {rep['micro']}; one-layer vias removed: {rep['vias']}; "
+          f"corners cut to 45 degrees: {rep['corners']}; GND islands joined: {rep['islands']}")
+    for c in rep["corners_left"][:20]:
+        print("  corner left (no clear 45 degree cut):", c)
+    if rep["islands_left"]:
+        print(f"  GND island(s) left without a place for a via: {rep['islands_left']}")
+    return 1 if rep["corners_left"] or rep["islands_left"] else 0
+
+
 def cmd_silkscreen(args) -> int:
     from .layout_draft import kicad_python
     from .silkscreen import run_silkscreen
@@ -446,13 +462,16 @@ def main(argv: list[str] | None = None) -> int:
     for cmd, fn, hlp in (("layout-init", cmd_layout_init, "create the board from the schematic and the spec "
                                                          "(outline, holes, net classes, rules); never overwrites"),
                          ("layout-check", cmd_layout_check, "DRC and layout rules (decoupling, ESD, current paths)"),
-                         ("silkscreen", cmd_silkscreen, "connector labels, logo and board name / revision on the silkscreen")):
+                         ("silkscreen", cmd_silkscreen, "connector labels, logo and board name / revision on the silkscreen"),
+                         ("layout-post", cmd_layout_post, "after autorouting: micro segments, one-layer vias, 45 degree corners, GND islands")):
         lp = sub.add_parser(cmd, help=hlp)
         lp.add_argument("--kicad", default="kicad", help="KiCad project folder (default kicad/)")
         lp.add_argument("--name", help="board name (default: the .kicad_pro in the folder)")
         lp.add_argument("--spec", default="design/spec.yaml")
         lp.add_argument("--out", default="out/layout")
         lp.add_argument("--kicad-cli", help="kicad-cli path (default from pipeline.yaml)")
+        if cmd == "layout-post":
+            lp.add_argument("--clearance", type=float, default=0.2, help="clearance kept by the 45 degree cuts (mm)")
         if cmd == "layout-init":
             lp.add_argument("--force", action="store_true", help="replace an existing board (asks nothing)")
             lp.add_argument("--outline-only", action="store_true",

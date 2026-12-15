@@ -2,4 +2,48 @@
 # Written by agents during runs (see agents/memory.md), merged here by pull request
 # once the user accepts them. Validate with: pcb-pipeline validate-notes knowledge/notes.yaml
 schema_version: 1
-notes: []
+notes:
+  - id: N-20261215-101
+    scope: pipeline
+    kind: pitfall
+    topic: tools/kicad_python_windows
+    statement: "KiCad 10.0.3 on Windows, pcbnew Python: BOARD.Remove(item) leaves a stale item in b.Tracks() (later GetStart() returns a SwigPyObject) - use BOARD.Delete; PCB_TRACK is not hashable (key it by m_Uuid.AsString()); KiCad's Python has no yaml module (parse what a board script needs with re, or pass JSON from the pipeline); kicad-cli is not on PATH (the CLI looks under C:/Program Files/KiCad)."
+    evidence:
+      - kind: rule
+        summary: "FRONT_BOARD B.4 / B.5 board scripts, 2026-12-15 (route_fix.py, chamfer.py, place.py)."
+    author: agent:layout
+    status: accepted
+    created: "2026-12-15"
+  - id: N-20261215-102
+    scope: pipeline
+    kind: pitfall
+    topic: tools/kicad_project_file
+    statement: "KiCad 10 on Windows rewrote the .kicad_pro net class patterns with an old copy (revision A names) each time the project manager closed, while it had the project open from before the rules changed. layout-check reports it as LAY-RULES; fix with pcb-pipeline layout-init --rules-only after KiCad is closed, and ask the user to close KiCad before scripts edit kicad/."
+    evidence:
+      - kind: rule
+        summary: "FRONT_BOARD .kicad_pro diffs on 2026-12-15 (patterns PUMP_GND, /PUMP_SW, /PUMP_SRC back three times)."
+    author: agent:layout
+    status: accepted
+    created: "2026-12-15"
+  - id: N-20261215-103
+    scope: pipeline
+    kind: pitfall
+    topic: tools/freerouting
+    statement: "Freerouting 2.5.0 at 45 degrees (snap_angle fortyfive_degree in the DSN structure) still leaves 90 degree corners, micro segments (< 10 um) at neck-downs, vias joined on one layer only, and bottom tracks that cut the GND plane into islands; a second run from the imported wiring rips up more than it adds. Run pcb-pipeline layout-post after the import, then layout-check."
+    evidence:
+      - kind: rule
+        summary: "FRONT_BOARD B.4 / B.5 routing runs 2026-12-15: 28 and 25 corners cut, 11 one-layer vias, 1 GND island."
+    author: agent:layout
+    status: accepted
+    created: "2026-12-15"
+  - id: N-20261215-104
+    scope: pipeline
+    kind: pitfall
+    topic: layout/placement_scripts
+    statement: "A placement script that offsets a section (SHIFT) must not apply the offset again to parts placed relative to an already moved part (at_pin from the IC position); and when a connector moves, its ESD diodes and its protection must move with it (layout-check LAY-ESD found them up to 111 mm away)."
+    evidence:
+      - kind: rule
+        summary: "FRONT_BOARD place.py B.4 and B.5 placement, 2026-12-15."
+    author: agent:layout
+    status: accepted
+    created: "2026-12-15"

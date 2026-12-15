@@ -65,7 +65,8 @@ or a track on a board the user has edited, unless they accept that change.
   `--gui.enabled=false --usage_and_diagnostic_data.disable_analytics=true` and the environment
   variable `FREEROUTING__USAGE_AND_DIAGNOSTIC_DATA__DISABLE_ANALYTICS=true`, and check the log
   has no URL.
-- After the import: widen neck-downs below the manufacturer minimum, add a GND pour on the other
+- After the import: `pcb-pipeline layout-post` (micro segments, one-layer vias, 45 degree corners,
+  GND islands), widen neck-downs below the manufacturer minimum, add a GND pour on the other
   layer and grid stitching vias, solid zone connection on small through-hole connector ground
   pins, refill the zones (after any rule change too: DRC does not refill), then
   `layout-check`.
