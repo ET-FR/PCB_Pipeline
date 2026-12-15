@@ -2,7 +2,11 @@
 
 Spec inputs (design/spec.yaml):
 - `connectors[].silk_label`: short text printed next to the connector (what plugs into it, e.g.
-  "DRAIN PUMP", "VALVE 12V", "P1 SUCTION");
+  "DRAIN PUMP", "VALVE 12V", "P1 SUCTION"). By default (`mechanical.silkscreen.labels_at_edge`) the
+  label goes between the connector and the nearest board edge, centred on the connector, along the
+  edge (user rule, FRONT_BOARD 2026-12-15); when the strip is too narrow the report gives the room
+  missing (`edge_room`, mm to move the connector inwards) and the label falls back to the nearest
+  free spot;
 - `mechanical.silkscreen`: `{logo: <PNG path relative to the repo>, logo_width_mm: 18, labels_knockout: true}`;
   connector labels are printed in negative by default (letters cut out of a filled box, user rule
   FRONT_BOARD 2026-12-15); the title
@@ -143,7 +147,39 @@ def text(s, x, y, size):
     t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
     b.Add(t)
     return t
-report = {"labels": {}, "missing": [], "title": None, "logo": None}
+report = {"labels": {}, "missing": [], "title": None, "logo": None, "edge_room": {}, "at_edge": []}
+EX0, EY0, EX1, EY1 = to(bb.GetLeft()), to(bb.GetTop()), to(bb.GetRight()), to(bb.GetBottom())
+SILK_EDGE = cfg.get("silk_edge", 0.3)     # silkscreen to board edge
+SILK_CRT = 0.15                           # label to its connector courtyard
+def edge_label(ref, label):
+    """Label between the connector and its nearest board edge, centred on it; None and the room missing."""
+    f = b.FindFootprintByReference(ref)
+    l, tp, r, bt = crt(f)
+    gaps = {"top": tp - EY0, "bottom": EY1 - bt, "left": l - EX0, "right": EX1 - r}
+    side = min(gaps, key=gaps.get)
+    t = text(label, 0, 0, cfg["size"])
+    if cfg.get("knockout", True):
+        t.SetIsKnockout(True)
+    t.SetTextAngleDegrees(0 if side in ("top", "bottom") else 90)
+    q = box(t)
+    depth = (q[3] - q[1]) if side in ("top", "bottom") else (q[2] - q[0])
+    need = depth + SILK_EDGE + SILK_CRT
+    if gaps[side] < need:
+        b.Delete(t)
+        return None, round(need - gaps[side] + 0.05, 2)
+    mx, my = (l + r) / 2, (tp + bt) / 2
+    x, y = {"top": (mx, (EY0 + SILK_EDGE + tp - SILK_CRT) / 2), "bottom": (mx, (bt + SILK_CRT + EY1 - SILK_EDGE) / 2),
+            "left": ((EX0 + SILK_EDGE + l - SILK_CRT) / 2, my), "right": ((r + SILK_CRT + EX1 - SILK_EDGE) / 2, my)}[side]
+    t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+    rb = box(t, 0.05)
+    clash = hit(rb, pads) or hit(rb, silk) or any(
+        max(rb[0] - hx, 0, hx - rb[2]) ** 2 + max(rb[1] - hy, 0, hy - rb[3]) ** 2 < 3.6 ** 2 for hx, hy in holes)
+    if clash:
+        b.Delete(t)
+        return None, 0.0
+    silk.append(box(t, 0.15))
+    g.AddItem(t)
+    return (round(x, 2), round(y, 2), side), 0.0
 # ---- connector labels: around the courtyard, below first. A spot never touches a pad, other silkscreen,
 #      the board edge or a hole keepout; spots clear of other parts' courtyards win, else the text may sit
 #      over a small part body (between parts). Horizontal first, then vertical; 1.0 mm text, then 0.8 mm.
@@ -160,6 +196,13 @@ for ref, label in cfg["labels"].items():
     if f is None:
         report["missing"].append(ref)
         continue
+    if cfg.get("at_edge", True):
+        where, room = edge_label(ref, label)
+        if where:
+            report["labels"][ref] = [where[0], where[1], 0.0]
+            report["at_edge"].append(ref)
+            continue
+        report["edge_room"][ref] = room       # 0.0: room enough but something in the way
     l, tp, r, bt = crt(f)
     mx, my = (l + r) / 2, (tp + bt) / 2
     best = None
@@ -314,6 +357,7 @@ def run_silkscreen(kdir: Path, name: str, spec: dict, repo: Path, kicad_python: 
     cfg = {"pcb": str(kdir / f"{name}.kicad_pcb"), "group": GROUP, "labels": labels(spec),
            "title": board_title(spec), "size": TEXT_MM, "stroke": STROKE_MM,
            "title_size": ss.get("title_mm", 1.5), "knockout": ss.get("labels_knockout", True),
+           "at_edge": ss.get("labels_at_edge", True), "silk_edge": mf.get("silk_edge_mm", 0.3),
            "min_text": mf.get("silk_min_text_mm", 0.8), "references": references}
     cfg["size"] = max(cfg["size"], cfg["min_text"])
     cfg["stroke"] = max(cfg["stroke"], mf.get("silk_min_line_mm", STROKE_MM))

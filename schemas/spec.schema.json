@@ -668,6 +668,10 @@
             "labels_knockout": {
               "type": "boolean",
               "description": "Connector labels in negative (knockout text): letters cut out of a filled silkscreen box (default true)"
+            },
+            "labels_at_edge": {
+              "type": "boolean",
+              "description": "Connector labels between the connector and the nearest board edge, centred on it (default true)"
             }
           }
         }
@@ -772,6 +776,10 @@
             "source": {
               "type": "string",
               "description": "Where the limits come from (URL, date)"
+            },
+            "silk_edge_mm": {
+              "type": "number",
+              "description": "Silkscreen to board edge"
             }
           }
         },

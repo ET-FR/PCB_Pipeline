@@ -263,6 +263,7 @@ def check_silkscreen(board: dict, spec: dict, findings: Findings, rules: LayoutR
     for t in board.get("texts", []):
         texts.setdefault(t["text"].strip(), []).append(t["box"])
     fps = board["footprints"]
+    at_edge = (spec.get("mechanical", {}).get("silkscreen") or {}).get("labels_at_edge", True)
     missing, far = [], []
     for c in spec.get("connectors", []):
         lab, ref = c.get("silk_label"), c["id"].upper()
@@ -276,6 +277,16 @@ def check_silkscreen(board: dict, spec: dict, findings: Findings, rules: LayoutR
         d = min(math.hypot(max(l - b_[2], 0, b_[0] - r), max(tp - b_[3], 0, b_[1] - bt)) for b_ in boxes)
         if d > rules.silk_mm:
             far.append(f"{ref} {d:.1f} mm")
+        elif at_edge and board.get("outline"):
+            ex0, ey0, ex1, ey1 = board["outline"]
+            gaps = {"top": tp - ey0, "bottom": ey1 - bt, "left": l - ex0, "right": ex1 - r}
+            side = min(gaps, key=gaps.get)
+            def between(b_):
+                cx, cy = (b_[0] + b_[2]) / 2, (b_[1] + b_[3]) / 2
+                return {"top": ey0 <= cy <= tp and l <= cx <= r, "bottom": bt <= cy <= ey1 and l <= cx <= r,
+                        "left": ex0 <= cx <= l and tp <= cy <= bt, "right": r <= cx <= ex1 and tp <= cy <= bt}[side]
+            if not any(between(b_) for b_ in boxes):
+                far.append(f"{ref} not between the connector and the {side} edge")
     if missing or far:
         findings.add("LAY", "minor", f"{len(missing) + len(far)} connector label(s) missing or far from their connector",
                      ["board"], [{"kind": "spec", "rule_id": "LAY-SILK", "spec_path": "connectors[].silk_label",

@@ -157,7 +157,8 @@ def test_silkscreen_rule_labels_title_logo():
     f = Findings("t")
     lc.check_silkscreen(board, spec, f)
     assert len(f.items) == 3                                       # label, title, logo all missing
-    board["texts"] = [{"text": "PUMP", "box": [48, 33, 52, 34]}, {"text": "B Rev A.1", "box": [10, 30, 20, 32]}]
+    board["texts"] = [{"text": "PUMP", "box": [48, 32.5, 52, 34]}, {"text": "B Rev A.1", "box": [10, 30, 20, 32]}]
+    board["outline"] = [0, 0, 60, 35]                              # J1 courtyard 3 mm from the bottom edge
     board["footprints"]["LOGO1"] = {"x": 0, "y": 0, "pads": {}, "value": "LOGO", "courtyard": [0, 0, 1, 1]}
     f = Findings("t")
     lc.check_silkscreen(board, spec, f)
@@ -234,3 +235,14 @@ def test_layout_post_cuts_a_90_degree_corner(tmp_path):
     f = Findings("t")
     lc.check_angles(board, f)
     assert f.items == []
+
+
+def test_silkscreen_label_must_sit_between_connector_and_edge():
+    spec = {"project": {"name": "B", "revision": "A"}, "connectors": [{"id": "j1", "silk_label": "PUMP"}]}
+    board = _board(12, 48)
+    board["outline"] = [0, 0, 60, 35]
+    board["footprints"]["J1"]["courtyard"] = [48, 28, 52, 32]       # nearest edge: bottom (3 mm)
+    board["texts"] = [{"text": "PUMP", "box": [48, 25, 52, 26.5]}, {"text": "B Rev A", "box": [0, 0, 5, 1]}]
+    f = Findings("t")
+    lc.check_silkscreen(board, spec, f)
+    assert len(f.items) == 1 and "bottom edge" in f.items[0]["evidence"][0]["summary"]

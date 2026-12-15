@@ -376,11 +376,14 @@ def cmd_silkscreen(args) -> int:
         print(f"  label {ref:5s} at {x:7.2f} {y:7.2f} ({d:.1f} mm from the courtyard)")
     for ref in rep["missing"]:
         print(f"  no free spot for the label of {ref}: move it by hand")
+    for ref, room in sorted(rep.get("edge_room", {}).items()):
+        why = f"needs {room:.2f} mm more between it and the board edge" if room else "something is in the way at the edge"
+        print(f"  label of {ref} not at the board edge: {why} (placed at the nearest free spot)")
     print(f"  title: {rep['title'] or 'NO FREE SPOT'}; logo: {rep['logo'] or 'none'}")
     if args.references:
         print(f"  references hidden (no free spot at the minimum text height): {len(rep['refs_hidden'])} "
               f"{' '.join(rep['refs_hidden'][:40])}")
-    return 1 if rep["missing"] or not rep["title"] else 0
+    return 1 if rep["missing"] or not rep["title"] or rep.get("edge_room") else 0
 
 
 def main(argv: list[str] | None = None) -> int:
