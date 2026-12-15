@@ -12,6 +12,9 @@ Rules (parameters in `LayoutRules`):
   one- or two-pad part (test point, 0603 pull-down, SOD-523 clamp): those branches carry no path
   current.
 - LAY placement: parts still outside the board outline (info, placement progress).
+- LAY angle: no track bend sharper than `max_bend_deg` (45 degrees: no 90 degree corner) where two
+  segments of one net meet away from a pad or via, and no zone or rule-area outline corner sharper
+  than 45 degrees (zones are drawn with chamfered corners). User rule, FRONT_BOARD 2026-12-15.
 - DRC: the KiCad DRC violations, grouped by type.
 """
 
@@ -34,7 +37,7 @@ b = pcbnew.LoadBoard(sys.argv[1])
 to = pcbnew.ToMM
 bb = b.GetBoardEdgesBoundingBox()
 out = {"outline": [to(bb.GetLeft()), to(bb.GetTop()), to(bb.GetRight()), to(bb.GetBottom())],
-       "footprints": {}, "tracks": [], "classes": {}}
+       "footprints": {}, "tracks": [], "classes": {}, "vias": [], "zones": []}
 for fp in b.GetFootprints():
     pads = {}
     for p in fp.Pads():
@@ -45,11 +48,21 @@ for fp in b.GetFootprints():
     out["footprints"][fp.GetReference()] = {"x": to(pos.x), "y": to(pos.y), "pads": pads,
                                             "value": fp.GetValue()}
 for t in b.GetTracks():
+    if t.GetClass() == "PCB_VIA":
+        q = t.GetPosition()
+        out["vias"].append([to(q.x), to(q.y)])
     if t.GetClass() != "PCB_TRACK":
         continue
     s, e = t.GetStart(), t.GetEnd()
     out["tracks"].append({"net": t.GetNetname(), "w": to(t.GetWidth()), "layer": t.GetLayerName(),
                           "a": [to(s.x), to(s.y)], "b": [to(e.x), to(e.y)], "cls": t.GetNetClassName()})
+for z in b.Zones():
+    ol = z.Outline()
+    for i in range(ol.OutlineCount()):
+        o = ol.Outline(i)
+        pts = [[to(o.CPoint(k).x), to(o.CPoint(k).y)] for k in range(o.PointCount())]
+        out["zones"].append({"net": z.GetNetname(), "layer": z.GetLayerName(), "rule_area": z.GetIsRuleArea(),
+                             "pts": pts})
 json.dump(out, open(sys.argv[2], "w", encoding="utf-8"))
 '''
 
@@ -58,6 +71,7 @@ json.dump(out, open(sys.argv[2], "w", encoding="utf-8"))
 class LayoutRules:
     decoupling_mm: float = 5.0      # capacitor pad to the IC supply pin it decouples
     esd_mm: float = 15.0            # ESD diode pad to the connector pin it protects
+    max_bend_deg: float = 45.0      # sharpest track bend / zone corner turn allowed
 
 
 def read_board(pcb: Path, kicad_cli: str) -> dict:
@@ -174,6 +188,57 @@ def check_layout(board: dict, comps: dict, pintypes: dict, blocks: dict, spec: d
                              nets=[net], suggestion="widen the tracks or use a pour on this net")
 
 
+def _turn(a, c, d) -> float:
+    """Direction change in degrees at c going a -> c -> d (0 = straight on)."""
+    v1, v2 = (c[0] - a[0], c[1] - a[1]), (d[0] - c[0], d[1] - c[1])
+    l1, l2 = math.hypot(*v1), math.hypot(*v2)
+    if l1 < 1e-6 or l2 < 1e-6:
+        return 0.0
+    cos = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
+    return math.degrees(math.acos(cos))
+
+
+def check_angles(board: dict, findings: Findings, rules: LayoutRules = LayoutRules()):
+    """LAY angle: sharp track bends (not at a pad or via) and sharp zone outline corners."""
+    lim = rules.max_bend_deg + 5.0                      # tolerance for rounding of the end points
+    key = lambda p: (round(p[0], 3), round(p[1], 3))
+    pads = [p for fp in board["footprints"].values() for ps in fp["pads"].values() for p in ps]
+    vias = board.get("vias", [])
+    ends: dict[tuple, list] = {}
+    for t in board["tracks"]:
+        for here, far in ((t["a"], t["b"]), (t["b"], t["a"])):
+            ends.setdefault((key(here), t["layer"], t["net"]), []).append(far)
+    bends = []
+    for (k, layer, net), fars in ends.items():
+        if len(fars) != 2 or any(math.hypot(k[0] - v[0], k[1] - v[1]) <= 0.1 for v in vias):
+            continue                                    # a bend on a via is no corner
+        if any(math.hypot(k[0] - p["x"], k[1] - p["y"]) <= p["r"] for p in pads):
+            continue
+        ang = _turn(fars[0], k, fars[1])
+        if ang > lim:
+            bends.append((net, layer, k, ang))
+    if bends:
+        nets = sorted({b_[0] for b_ in bends})
+        net, layer, k, ang = max(bends, key=lambda x: x[3])
+        findings.add("LAY", "major", f"{len(bends)} track bend(s) sharper than {rules.max_bend_deg:g} degrees",
+                     ["board"], [{"kind": "calculation", "rule_id": "LAY-ANGLE",
+                                  "calculation": f"worst {ang:.0f} degrees on {net} ({layer}) at {k[0]:.2f}, {k[1]:.2f}"}],
+                     "layout", nets=nets[:20], suggestion="cut each corner into two 45 degree bends")
+    corners = []
+    for z in board.get("zones", []):
+        pts = z["pts"]
+        for i in range(len(pts)):
+            ang = _turn(pts[i - 1], pts[i], pts[(i + 1) % len(pts)])
+            if ang > lim:
+                corners.append((z["net"] or "rule area", z["layer"], pts[i], ang))
+    if corners:
+        net, layer, pt, ang = max(corners, key=lambda x: x[3])
+        findings.add("LAY", "major", f"{len(corners)} zone corner(s) sharper than {rules.max_bend_deg:g} degrees",
+                     ["board"], [{"kind": "calculation", "rule_id": "LAY-ANGLE",
+                                  "calculation": f"worst {ang:.0f} degrees, {net} ({layer}) at {pt[0]:.2f}, {pt[1]:.2f}"}],
+                     "layout", suggestion="draw zone outlines with 45 degree chamfered corners")
+
+
 def _chains(tracks: list[dict]) -> list[list[dict]]:
     """Connected groups of track segments (shared end points)."""
     key = lambda p: (round(p[0], 3), round(p[1], 3))
@@ -228,6 +293,7 @@ def run_layout_check(kdir: Path, name: str, spec: dict, kicad_cli: str, out: Pat
     board = read_board(pcb, kicad_cli)
     findings = Findings(name)
     check_layout(board, comps, pintypes, schematic_blocks(sch), spec, findings, rules)
+    check_angles(board, findings, rules)
     report = run_drc(pcb, kicad_cli, out / "drc.json")
     add_drc(report, findings)
     doc = findings.to_doc()

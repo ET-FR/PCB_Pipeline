@@ -71,6 +71,12 @@ or a track on a board the user has edited, unless they accept that change.
   `layout-check`.
 
 ## Rules
+- **No 90 degree corner** (user rule, FRONT_BOARD 2026-12-15): every track bend is 45 degrees and
+  every copper zone or rule area outline has 45 degree chamfered corners, never square. Set the
+  autorouter to 45 degrees (Freerouting: `(snap_angle fortyfive_degree)` in the DSN structure),
+  draw zone polygons already chamfered, then cut any 90 degree corner left into two 45 degree
+  bends (a board script such as FRONT_BOARD `kicad/draft/chamfer.py`). `layout-check` reports
+  both as LAY-ANGLE (major).
 - No proof, no finding: a layout finding cites the spec path, the datasheet page or the
   measured distance or width.
 - Net class widths are defaults, not minimums: a Kelvin sense pair on a pump net is thin on

@@ -127,3 +127,21 @@ def test_current_path_width_skips_small_part_branches():
     assert _rules(board) == set()
     board["footprints"]["TP1"]["pads"]["1"][0]["r"] = 1.85                # a J3-size pad: real current path
     assert _rules(board) == {"LAY-WIDTH"}
+
+
+def test_angle_rule_flags_90_degree_bends_and_square_zones():
+    def seg(a, b_):
+        return {"net": "/SIG", "w": 0.25, "cls": "Default", "layer": "F.Cu", "a": a, "b": b_}
+    board = _board(12, 48, [seg([20, 20], [25, 20]), seg([25, 20], [25, 25])])        # 90 degree corner
+    board["zones"] = [{"net": "GND", "layer": "B.Cu", "rule_area": False,
+                       "pts": [[0, 0], [10, 0], [10, 10], [0, 10]]}]                  # square zone
+    f = Findings("t")
+    lc.check_angles(board, f)
+    assert [x["title"] for x in f.items] == ["1 track bend(s) sharper than 45 degrees",
+                                              "4 zone corner(s) sharper than 45 degrees"]
+    ok = _board(12, 48, [seg([20, 20], [25, 20]), seg([25, 20], [27, 22]), seg([27, 22], [27, 25])])
+    ok["zones"] = [{"net": "GND", "layer": "B.Cu", "rule_area": False,
+                    "pts": [[1, 0], [9, 0], [10, 1], [10, 9], [9, 10], [1, 10], [0, 9], [0, 1]]}]
+    f = Findings("t")
+    lc.check_angles(ok, f)
+    assert f.items == []
