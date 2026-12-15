@@ -120,6 +120,9 @@ def crt(f, grow=0.0):
     if c.GetWidth() == 0:
         c = f.GetBoundingBox(False)
     return (to(c.GetLeft()) - grow, to(c.GetTop()) - grow, to(c.GetRight()) + grow, to(c.GetBottom()) + grow)
+if cfg.get("references"):                  # references are re-placed last: they must not block the labels
+    for f in b.GetFootprints():
+        f.Reference().SetVisible(False)
 pads = [box(p, 0.25) for f in b.GetFootprints() for p in f.Pads()]
 silk = [box(g, 0.15) for f in b.GetFootprints() for g in f.GraphicalItems() if g.GetLayer() == pcbnew.F_SilkS]
 silk += [box(f.Reference(), 0.15) for f in b.GetFootprints() if f.Reference().IsVisible()]
