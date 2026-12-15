@@ -312,6 +312,13 @@ def cmd_layout_init(args) -> int:
 
     kdir, spec = Path(args.kicad), load_spec(Path(args.spec))
     name, kicad_cli = _board_name(kdir, args.name), _kicad_cli(args)
+    if getattr(args, "outline_only", False):
+        from .layout_draft import update_outline
+        update_outline(kdir, name, spec, kicad_cli)
+        o = spec.get("mechanical", {}).get("outline", {})
+        print(f"outline {o.get('width_mm')} x {o.get('height_mm')} mm, corner radius {o.get('corner_radius_mm', 0)} mm, "
+              "mounting holes moved (nothing else changed)")
+        return 0
     if args.rules_only:
         from .layout_draft import export_rules
         export_rules(kdir, name, spec, kicad_cli)
@@ -448,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
         lp.add_argument("--kicad-cli", help="kicad-cli path (default from pipeline.yaml)")
         if cmd == "layout-init":
             lp.add_argument("--force", action="store_true", help="replace an existing board (asks nothing)")
+            lp.add_argument("--outline-only", action="store_true",
+                            help="only redraw the outline (size, corner radius) and move the mounting holes from the spec")
             lp.add_argument("--rules-only", action="store_true",
                             help="only re-export net classes and rules from the spec (after a spec change)")
         else:

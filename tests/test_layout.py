@@ -177,3 +177,23 @@ def test_logo_footprint_traces_dark_pixels(tmp_path):
     assert "(attr board_only" in text and text.count("fp_poly") == 1    # 20 identical rows merged
     xs = [float(v) for v in re.findall(r"\(xy ([-\d.]+) ", text)]
     assert abs((max(xs) - min(xs)) - 10.0) < 0.01                   # cropped to the logo, 10 mm wide
+
+
+@pytest.mark.skipif(not KICAD_CLI, reason="KiCad not installed")
+def test_outline_only_rounds_the_corners(tmp_path):
+    import subprocess
+    prj = sd.Project(tmp_path, "O", power_nets={"GND": "power:GND", "+5V": "power:+5V"}, paper="A4")
+    s = prj.page()
+    s.part("Device:R", "R1", "1k", (101.6, 60.96), "Resistor_SMD:R_0603_1608Metric", mpn="X")
+    s.pins("R1", {"1": "+5V", "2": "GND"})
+    prj.save()
+    spec = json.loads(json.dumps(SPEC))
+    ld.layout_init(tmp_path, "O", spec, KICAD_CLI)
+    spec.setdefault("mechanical", {}).setdefault("outline", {}).update(width_mm=60, height_mm=40, corner_radius_mm=3)
+    ld.update_outline(tmp_path, "O", spec, KICAD_CLI)
+    text = (tmp_path / "O.kicad_pcb").read_text(encoding="utf-8")
+    blocks = text.split("\n\t(gr_")[1:]
+    edge = [b_.split("(layer", 1)[0][:8] for b_ in blocks if '(layer "Edge.Cuts")' in b_.split("(uuid", 1)[0]]
+    assert sum(e.startswith("arc") for e in edge) == 4 and sum(e.startswith("line") for e in edge) == 4
+    rep = ld.run_drc(tmp_path / "O.kicad_pcb", KICAD_CLI, tmp_path / "drc.json", parity=False)
+    assert "invalid_outline" not in ld.drc_summary(rep)

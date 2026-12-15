@@ -571,6 +571,11 @@
             "file": {
               "type": "string",
               "description": "DXF or STEP outline"
+            },
+            "corner_radius_mm": {
+              "type": "number",
+              "minimum": 0,
+              "description": "Radius of the four board corners (0 = square); drawn as lines and arcs on Edge.Cuts"
             }
           }
         },
@@ -659,6 +664,10 @@
             "title_mm": {
               "type": "number",
               "minimum": 0.8
+            },
+            "labels_knockout": {
+              "type": "boolean",
+              "description": "Connector labels in negative (knockout text): letters cut out of a filled silkscreen box (default true)"
             }
           }
         }

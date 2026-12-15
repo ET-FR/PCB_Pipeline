@@ -229,9 +229,70 @@ def write_dru(path: Path, spec: dict):
 
 # ---------------------------------------------------------------- board creation (runs in KiCad Python)
 
-PCBNEW_SCRIPT = r'''
+OUTLINE_CODE = r'''
+def draw_outline(board, w, h, r=0.0):
+    """Board outline on Edge.Cuts: a w x h rectangle from (0, 0), corners rounded with radius r
+    (four lines and four arcs, read the same by Freerouting, STEP and Gerber export)."""
+    mm = pcbnew.FromMM
+    for d in list(board.GetDrawings()):
+        if d.GetLayer() == pcbnew.Edge_Cuts:
+            board.Delete(d)
+    def seg(x0, y0, x1, y1):
+        s = pcbnew.PCB_SHAPE(board); s.SetShape(pcbnew.SHAPE_T_SEGMENT)
+        s.SetStart(pcbnew.VECTOR2I(mm(x0), mm(y0))); s.SetEnd(pcbnew.VECTOR2I(mm(x1), mm(y1)))
+        s.SetLayer(pcbnew.Edge_Cuts); s.SetWidth(mm(0.1)); board.Add(s)
+    def arc(cx, cy, sx, sy, ex, ey):
+        a = pcbnew.PCB_SHAPE(board); a.SetShape(pcbnew.SHAPE_T_ARC)
+        k = 0.7071067811865476
+        mx, my = cx + ((sx - cx) + (ex - cx)) * k, cy + ((sy - cy) + (ey - cy)) * k
+        a.SetArcGeometry(pcbnew.VECTOR2I(mm(sx), mm(sy)), pcbnew.VECTOR2I(mm(mx), mm(my)), pcbnew.VECTOR2I(mm(ex), mm(ey)))
+        a.SetLayer(pcbnew.Edge_Cuts); a.SetWidth(mm(0.1)); board.Add(a)
+    r = max(0.0, min(r, w / 2, h / 2))
+    if r <= 0:
+        s = pcbnew.PCB_SHAPE(board); s.SetShape(pcbnew.SHAPE_T_RECT)
+        s.SetStart(pcbnew.VECTOR2I(0, 0)); s.SetEnd(pcbnew.VECTOR2I(mm(w), mm(h)))
+        s.SetLayer(pcbnew.Edge_Cuts); s.SetWidth(mm(0.1)); board.Add(s)
+        return
+    seg(r, 0, w - r, 0); seg(w, r, w, h - r); seg(w - r, h, r, h); seg(0, h - r, 0, r)
+    arc(w - r, r, w - r, 0, w, r); arc(w - r, h - r, w, h - r, w - r, h)
+    arc(r, h - r, r, h, 0, h - r); arc(r, r, 0, r, r, 0)
+'''
+
+OUTLINE_SCRIPT = r'''
 import json, sys
 import pcbnew
+job = json.load(open(sys.argv[1], encoding="utf-8"))
+board = pcbnew.LoadBoard(job["pcb"])
+''' + OUTLINE_CODE + r'''
+draw_outline(board, job["outline"][0], job["outline"][1], job["corner_radius"])
+mm = pcbnew.FromMM
+holes = sorted((f for f in board.GetFootprints() if f.GetReference().startswith("H")), key=lambda f: int(f.GetReference()[1:] or 0))
+for f, (x, y) in zip(holes, job["holes"]):
+    lk = f.IsLocked(); f.SetLocked(False)
+    f.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y))); f.SetLocked(lk)
+pcbnew.SaveBoard(job["pcb"], board)
+'''
+
+
+def update_outline(kdir: Path, name: str, spec: dict, kicad_cli: str):
+    """Redraw the outline (size, corner radius) and move the mounting holes H1.. from the spec; nothing else."""
+    o = spec.get("mechanical", {}).get("outline", {})
+    holes = [(hh["x_mm"], hh["y_mm"]) for hh in spec.get("mechanical", {}).get("mounting_holes", [])]
+    tmp = Path(tempfile.mkdtemp(prefix="pcbpipe_"))
+    job = {"pcb": str(kdir / f"{name}.kicad_pcb"), "outline": [o.get("width_mm", 100.0), o.get("height_mm", 80.0)],
+           "corner_radius": float(o.get("corner_radius_mm", 0.0)), "holes": holes}
+    (tmp / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    (tmp / "outline.py").write_text(OUTLINE_SCRIPT, encoding="utf-8")
+    r = subprocess.run([kicad_python(kicad_cli), str(tmp / "outline.py"), str(tmp / "job.json")],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"outline update failed:\n{r.stderr[-2000:]}")
+
+
+PCBNEW_SCRIPT = (r'''
+import json, sys
+import pcbnew
+''' + OUTLINE_CODE + r'''
 job = json.load(open(sys.argv[1], encoding="utf-8"))
 mm = pcbnew.FromMM
 board = pcbnew.NewBoard(job["out"])
@@ -275,11 +336,7 @@ for c in job["comps"]:
             g = pcbnew.PCB_GROUP(board); g.SetName(c["block"]); board.Add(g); groups[c["block"]] = g
         g.AddItem(fp)
 w, h = job["outline"]
-edge = pcbnew.PCB_SHAPE(board)
-edge.SetShape(pcbnew.SHAPE_T_RECT)
-edge.SetStart(pcbnew.VECTOR2I(0, 0)); edge.SetEnd(pcbnew.VECTOR2I(mm(w), mm(h)))
-edge.SetLayer(pcbnew.Edge_Cuts); edge.SetWidth(mm(0.1))
-board.Add(edge)
+draw_outline(board, w, h, job.get("corner_radius", 0.0))
 for i, hole in enumerate(job["holes"]):
     fp = pcbnew.FootprintLoad(hole["lib"], hole["name"])
     fp.SetReference(f"H{i + 1}"); fp.SetValue("MountingHole")
@@ -292,7 +349,7 @@ for i, hole in enumerate(job["holes"]):
 board.SetModified()
 pcbnew.SaveBoard(job["out"], board)
 print("OK", len(job["comps"]), "footprints")
-'''
+''')
 
 
 def footprint_size(lib: Path, name: str) -> tuple[float, float, float, float]:
@@ -390,6 +447,7 @@ def layout_init(project_dir: Path, name: str, spec: dict, kicad_cli: str, force:
     pos = cluster_positions(items, width=max(outline[0], 150.0))
     job = {"out": str(pcb), "layers": mech.get("stackup", {}).get("layers", 2),
            "thickness": mech.get("thickness_mm", 1.6), "outline": outline, "nets": nets,
+           "corner_radius": float(mech.get("outline", {}).get("corner_radius_mm", 0.0)),
            "sheetfile": sch.name, "comps": [], "holes": []}
     for ref, c in sorted(comps.items(), key=lambda kv: _refkey(kv[0])):
         lib, fname = resolved[ref]

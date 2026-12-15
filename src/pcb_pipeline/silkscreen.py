@@ -3,7 +3,9 @@
 Spec inputs (design/spec.yaml):
 - `connectors[].silk_label`: short text printed next to the connector (what plugs into it, e.g.
   "DRAIN PUMP", "VALVE 12V", "P1 SUCTION");
-- `mechanical.silkscreen`: `{logo: <PNG path relative to the repo>, logo_width_mm: 18}`; the title
+- `mechanical.silkscreen`: `{logo: <PNG path relative to the repo>, logo_width_mm: 18, labels_knockout: true}`;
+  connector labels are printed in negative by default (letters cut out of a filled box, user rule
+  FRONT_BOARD 2026-12-15); the title
   "<project.name> Rev <project.revision>" is always printed.
 
     pcb-pipeline silkscreen [--kicad kicad] [--spec design/spec.yaml]
@@ -199,6 +201,8 @@ for ref, label in cfg["labels"].items():
     t.SetTextThickness(mm(max(cfg["stroke"], cfg["stroke"] * size / cfg["size"])))
     t.SetTextAngleDegrees(ang)
     t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+    if cfg.get("knockout", True):
+        t.SetIsKnockout(True)          # negative label: letters cut out of a filled silkscreen box
     silk.append(box(t, 0.15))
     g.AddItem(t)
     report["labels"][ref] = [round(x, 2), round(y, 2), round(d, 2)]
@@ -264,7 +268,7 @@ def run_silkscreen(kdir: Path, name: str, spec: dict, repo: Path, kicad_python: 
     ss = spec.get("mechanical", {}).get("silkscreen", {}) or {}
     cfg = {"pcb": str(kdir / f"{name}.kicad_pcb"), "group": GROUP, "labels": labels(spec),
            "title": board_title(spec), "size": TEXT_MM, "stroke": STROKE_MM,
-           "title_size": ss.get("title_mm", 1.5)}
+           "title_size": ss.get("title_mm", 1.5), "knockout": ss.get("labels_knockout", True)}
     if ss.get("logo"):
         png = (repo / ss["logo"]).resolve()
         lib = kdir / f"{name}.pretty"
