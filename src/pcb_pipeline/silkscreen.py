@@ -137,39 +137,71 @@ def text(s, x, y, size):
     t.SetText(s)
     t.SetLayer(pcbnew.F_SilkS)
     t.SetTextSize(pcbnew.VECTOR2I(mm(size), mm(size)))
-    t.SetTextThickness(mm(cfg["stroke"] * size / cfg["size"]))
+    t.SetTextThickness(mm(max(cfg["stroke"], cfg["stroke"] * size / cfg["size"])))
     t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
     b.Add(t)
     return t
 report = {"labels": {}, "missing": [], "title": None, "logo": None}
-# ---- connector labels: nearest free spot around the courtyard, below first
+# ---- connector labels: around the courtyard, below first. A spot never touches a pad, other silkscreen,
+#      the board edge or a hole keepout; spots clear of other parts' courtyards win, else the text may sit
+#      over a small part body (between parts). Horizontal first, then vertical; 1.0 mm text, then 0.8 mm.
+def ok(r, owner, strict):
+    if r[0] < X0 or r[1] < Y0 or r[2] > X1 or r[3] > Y1:
+        return False
+    if any(max(r[0] - hx, 0, hx - r[2]) ** 2 + max(r[1] - hy, 0, hy - r[3]) ** 2 < 3.6 ** 2 for hx, hy in holes):
+        return False
+    if hit(r, pads) or hit(r, silk):
+        return False
+    return not (strict and hit(r, [c for k, c in courts.items() if k != owner]))
 for ref, label in cfg["labels"].items():
     f = b.FindFootprintByReference(ref)
     if f is None:
         report["missing"].append(ref)
         continue
-    t = text(label, 0, 0, cfg["size"])
-    w, h = (lambda r: (r[2] - r[0], r[3] - r[1]))(box(t))
     l, tp, r, bt = crt(f)
     mx, my = (l + r) / 2, (tp + bt) / 2
-    done = False
-    for d in [0.3 + 0.4 * k for k in range(15)]:
-        for x, y in ((mx, bt + d + h / 2), (mx, tp - d - h / 2), (l - d - w / 2, my), (r + d + w / 2, my),
-                     (l + w / 2, bt + d + h / 2), (r - w / 2, bt + d + h / 2), (l + w / 2, tp - d - h / 2),
-                     (r - w / 2, tp - d - h / 2)):
-            t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
-            rb = box(t, 0.05)
-            if free(rb, owner=ref):
-                silk.append(box(t, 0.15))
-                g.AddItem(t)
-                report["labels"][ref] = [round(x, 2), round(y, 2), round(d, 2)]
-                done = True
+    best = None
+    t = text(label, 0, 0, cfg["size"])
+    for strict in (True, False):
+        for size in (cfg["size"], 0.8):
+            t.SetTextSize(pcbnew.VECTOR2I(mm(size), mm(size)))
+            t.SetTextThickness(mm(max(cfg["stroke"], cfg["stroke"] * size / cfg["size"])))
+            for ang in (0, 90):
+                t.SetTextAngleDegrees(ang)
+                t.SetPosition(pcbnew.VECTOR2I(0, 0))
+                w, h = (lambda q: (q[2] - q[0], q[3] - q[1]))(box(t))
+                for d in [0.3 + 0.4 * k for k in range(25)]:
+                    cands = [(mx, bt + d + h / 2), (mx, tp - d - h / 2), (l - d - w / 2, my), (r + d + w / 2, my),
+                             (l + w / 2, bt + d + h / 2), (r - w / 2, bt + d + h / 2),
+                             (l + w / 2, tp - d - h / 2), (r - w / 2, tp - d - h / 2),
+                             (l - d - w / 2, tp + h / 2), (l - d - w / 2, bt - h / 2),
+                             (r + d + w / 2, tp + h / 2), (r + d + w / 2, bt - h / 2)]
+                    for x, y in cands:
+                        t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+                        rb = box(t, 0.05)
+                        if ok(rb, ref, strict):
+                            best = (x, y, d, size, ang)
+                            break
+                    if best:
+                        break
+                if best:
+                    break
+            if best:
                 break
-        if done:
+        if best:
             break
-    if not done:
+    if best is None:
         b.Delete(t)
         report["missing"].append(ref)
+        continue
+    x, y, d, size, ang = best
+    t.SetTextSize(pcbnew.VECTOR2I(mm(size), mm(size)))
+    t.SetTextThickness(mm(max(cfg["stroke"], cfg["stroke"] * size / cfg["size"])))
+    t.SetTextAngleDegrees(ang)
+    t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+    silk.append(box(t, 0.15))
+    g.AddItem(t)
+    report["labels"][ref] = [round(x, 2), round(y, 2), round(d, 2)]
 # ---- title and logo: first free spot on a grid, larger items first
 def place_block(w, h):
     best = None
