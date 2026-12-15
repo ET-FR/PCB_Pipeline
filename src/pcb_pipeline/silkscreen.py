@@ -1,0 +1,250 @@
+"""Silkscreen of a board: what plugs into each connector, the company logo, the board name and revision.
+
+Spec inputs (design/spec.yaml):
+- `connectors[].silk_label`: short text printed next to the connector (what plugs into it, e.g.
+  "DRAIN PUMP", "VALVE 12V", "P1 SUCTION");
+- `mechanical.silkscreen`: `{logo: <PNG path relative to the repo>, logo_width_mm: 18}`; the title
+  "<project.name> Rev <project.revision>" is always printed.
+
+    pcb-pipeline silkscreen [--kicad kicad] [--spec design/spec.yaml]
+
+writes the logo footprint `<BOARD>.pretty/LOGO_<stem>.kicad_mod` (board-only, F.SilkS polygons traced
+from the PNG) and runs PLACE_SCRIPT with KiCad's Python: the items it made before (group
+"silkscreen (pcb-pipeline)" and footprint LOGO1) are removed, then each label goes to the nearest free
+spot around its connector (below first), the title and the logo to the largest free area. A spot is
+free when it overlaps no pad, no courtyard of another part, no other silkscreen and keeps 0.5 mm from
+the board edge and 3.6 mm from the mounting holes. `layout-check` checks the result (LAY-SILK).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+GROUP = "silkscreen (pcb-pipeline)"
+TEXT_MM = 1.0          # label height (JLCPCB: >= 0.8 mm, 0.15 mm stroke)
+STROKE_MM = 0.15
+
+
+def logo_footprint(png: Path, width_mm: float, name: str, threshold: int = 200, max_px: int = 600) -> str:
+    """KiCad footprint of a logo: dark pixels of the PNG (luminance < threshold, not transparent) as
+    F.SilkS rectangles (runs merged over identical rows), centred on the origin, `width_mm` wide."""
+    from PIL import Image
+
+    im = Image.open(png).convert("RGBA")
+    # crop to the logo, then scale so one pixel is about width_mm / max_px
+    px = im.load()
+    W, H = im.size
+    on = [[px[x, y][3] > 128 and (0.299 * px[x, y][0] + 0.587 * px[x, y][1] + 0.114 * px[x, y][2]) < threshold
+           for x in range(W)] for y in range(H)]
+    ys = [y for y in range(H) if any(on[y])]
+    xs = [x for x in range(W) if any(on[y][x] for y in ys)]
+    if not ys:
+        raise ValueError(f"{png}: no pixel darker than {threshold}")
+    x0, x1, y0, y1 = min(xs), max(xs) + 1, min(ys), max(ys) + 1
+    im = im.crop((x0, y0, x1, y1))
+    scale = min(1.0, max_px / im.size[0])
+    im = im.resize((max(1, round(im.size[0] * scale)), max(1, round(im.size[1] * scale))), Image.LANCZOS)
+    px = im.load()
+    W, H = im.size
+    pitch = width_mm / W
+    on = [[px[x, y][3] > 128 and (0.299 * px[x, y][0] + 0.587 * px[x, y][1] + 0.114 * px[x, y][2]) < threshold
+           for x in range(W)] for y in range(H)]
+    rects, open_runs = [], {}
+    for y in range(H + 1):
+        runs, x = set(), 0
+        while y < H and x < W:
+            if on[y][x]:
+                s = x
+                while x < W and on[y][x]:
+                    x += 1
+                runs.add((s, x))
+            x += 1
+        for r in list(open_runs):
+            if r not in runs:
+                rects.append((r[0], open_runs.pop(r), r[1], y))
+        for r in runs:
+            open_runs.setdefault(r, y)
+    ox, oy = width_mm / 2, H * pitch / 2
+    polys = []
+    for a, t, b, bt in rects:
+        xa, xb, ya, yb = a * pitch - ox, b * pitch - ox, t * pitch - oy, bt * pitch - oy
+        polys.append(f'\t(fp_poly (pts (xy {xa:.4f} {ya:.4f}) (xy {xb:.4f} {ya:.4f}) (xy {xb:.4f} {yb:.4f}) '
+                     f'(xy {xa:.4f} {yb:.4f})) (stroke (width 0) (type solid)) (fill yes) (layer "F.SilkS"))\n')
+    h = H * pitch
+    return (f'(footprint "{name}"\n\t(version 20241229)\n\t(generator "pcb_pipeline")\n\t(layer "F.Cu")\n'
+            f'\t(descr "Logo traced from {png.name}, {width_mm:g} x {h:.2f} mm, silkscreen")\n'
+            f'\t(attr board_only exclude_from_pos_files exclude_from_bom)\n'
+            f'\t(property "Reference" "LOGO1" (at 0 {-oy - 1.5:.2f} 0) (layer "F.Fab") (hide yes)\n'
+            f'\t\t(effects (font (size 1 1) (thickness 0.15))))\n'
+            f'\t(property "Value" "{name}" (at 0 {oy + 1.5:.2f} 0) (layer "F.Fab") (hide yes)\n'
+            f'\t\t(effects (font (size 1 1) (thickness 0.15))))\n'
+            f'\t(fp_rect (start {-ox - 0.3:.2f} {-oy - 0.3:.2f}) (end {ox + 0.3:.2f} {oy + 0.3:.2f}) '
+            f'(stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd"))\n'
+            + "".join(polys) + ")\n")
+
+
+PLACE_SCRIPT = r'''
+import json, math, sys
+import pcbnew
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+b = pcbnew.LoadBoard(cfg["pcb"])
+mm, to = pcbnew.FromMM, pcbnew.ToMM
+GROUP = cfg["group"]
+# ---- remove what an earlier run made
+for g in list(b.Groups()):
+    if g.GetName() == GROUP:
+        for it in list(g.GetItems()):
+            b.Delete(it)
+        b.Delete(g)
+old = b.FindFootprintByReference("LOGO1")
+if old:
+    b.Delete(old)
+bb = b.GetBoardEdgesBoundingBox()
+X0, Y0, X1, Y1 = to(bb.GetLeft()) + 0.5, to(bb.GetTop()) + 0.5, to(bb.GetRight()) - 0.5, to(bb.GetBottom()) - 0.5
+holes = [(to(f.GetPosition().x), to(f.GetPosition().y)) for f in b.GetFootprints()
+         if f.GetReference().startswith("H") and any(p.GetDrillSize().x > mm(2.5) for p in f.Pads())]
+def box(it, grow=0.0):
+    r = it.GetBoundingBox()
+    return (to(r.GetLeft()) - grow, to(r.GetTop()) - grow, to(r.GetRight()) + grow, to(r.GetBottom()) + grow)
+def crt(f, grow=0.0):
+    c = f.GetCourtyard(pcbnew.F_CrtYd).BBox()
+    if c.GetWidth() == 0:
+        c = f.GetBoundingBox(False)
+    return (to(c.GetLeft()) - grow, to(c.GetTop()) - grow, to(c.GetRight()) + grow, to(c.GetBottom()) + grow)
+pads = [box(p, 0.25) for f in b.GetFootprints() for p in f.Pads()]
+silk = [box(g, 0.15) for f in b.GetFootprints() for g in f.GraphicalItems() if g.GetLayer() == pcbnew.F_SilkS]
+silk += [box(f.Reference(), 0.15) for f in b.GetFootprints() if f.Reference().IsVisible()]
+silk += [box(d, 0.15) for d in b.GetDrawings() if d.GetLayer() == pcbnew.F_SilkS]
+courts = {f.GetReference(): crt(f, 0.1) for f in b.GetFootprints() if not f.GetReference().startswith("H")}
+def hit(a, bs):
+    return any(a[0] < c[2] and c[0] < a[2] and a[1] < c[3] and c[1] < a[3] for c in bs)
+def free(r, owner=None):
+    if r[0] < X0 or r[1] < Y0 or r[2] > X1 or r[3] > Y1:
+        return False
+    cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+    if any(max(r[0] - hx, 0, hx - r[2]) ** 2 + max(r[1] - hy, 0, hy - r[3]) ** 2 < 3.6 ** 2 for hx, hy in holes):
+        return False
+    others = [c for k, c in courts.items() if k != owner]
+    return not (hit(r, pads) or hit(r, silk) or hit(r, others))
+g = pcbnew.PCB_GROUP(b)
+g.SetName(GROUP)
+b.Add(g)
+def text(s, x, y, size):
+    t = pcbnew.PCB_TEXT(b)
+    t.SetText(s)
+    t.SetLayer(pcbnew.F_SilkS)
+    t.SetTextSize(pcbnew.VECTOR2I(mm(size), mm(size)))
+    t.SetTextThickness(mm(cfg["stroke"] * size / cfg["size"]))
+    t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+    b.Add(t)
+    return t
+report = {"labels": {}, "missing": [], "title": None, "logo": None}
+# ---- connector labels: nearest free spot around the courtyard, below first
+for ref, label in cfg["labels"].items():
+    f = b.FindFootprintByReference(ref)
+    if f is None:
+        report["missing"].append(ref)
+        continue
+    t = text(label, 0, 0, cfg["size"])
+    w, h = (lambda r: (r[2] - r[0], r[3] - r[1]))(box(t))
+    l, tp, r, bt = crt(f)
+    mx, my = (l + r) / 2, (tp + bt) / 2
+    done = False
+    for d in [0.3 + 0.4 * k for k in range(15)]:
+        for x, y in ((mx, bt + d + h / 2), (mx, tp - d - h / 2), (l - d - w / 2, my), (r + d + w / 2, my),
+                     (l + w / 2, bt + d + h / 2), (r - w / 2, bt + d + h / 2), (l + w / 2, tp - d - h / 2),
+                     (r - w / 2, tp - d - h / 2)):
+            t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+            rb = box(t, 0.05)
+            if free(rb, owner=ref):
+                silk.append(box(t, 0.15))
+                g.AddItem(t)
+                report["labels"][ref] = [round(x, 2), round(y, 2), round(d, 2)]
+                done = True
+                break
+        if done:
+            break
+    if not done:
+        b.Delete(t)
+        report["missing"].append(ref)
+# ---- title and logo: first free spot on a grid, larger items first
+def place_block(w, h):
+    best = None
+    y = Y0 + 4.0
+    while y + h < Y1 - 1.0:
+        x = X0 + 4.0
+        while x + w < X1 - 1.0:
+            r = (x, y, x + w, y + h)
+            if free(r):
+                # prefer the spot farthest from parts (centre of the free room)
+                return r
+            x += 0.5
+        y += 0.5
+    return best
+items = []
+if cfg.get("logo_lib"):
+    lf = pcbnew.FootprintLoad(cfg["logo_lib"], cfg["logo_name"])
+    lb = crt(lf)
+    lw, lh = lb[2] - lb[0], lb[3] - lb[1]
+    title = text(cfg["title"], 0, 0, cfg["title_size"])
+    tw, th = (lambda r: (r[2] - r[0], r[3] - r[1]))(box(title))
+    W_, H_ = max(lw, tw) + 0.6, lh + th + 1.6
+    r = place_block(W_, H_)
+    if r:
+        cx = (r[0] + r[2]) / 2
+        lf.SetPosition(pcbnew.VECTOR2I(mm(cx), mm(r[1] + 0.3 + lh / 2)))
+        lf.SetReference("LOGO1")
+        b.Add(lf)
+        title.SetPosition(pcbnew.VECTOR2I(mm(cx), mm(r[3] - 0.3 - th / 2)))
+        g.AddItem(title)
+        report["logo"] = report["title"] = [round(cx, 2), round((r[1] + r[3]) / 2, 2)]
+    else:
+        b.Delete(title)
+else:
+    title = text(cfg["title"], 0, 0, cfg["title_size"])
+    tw, th = (lambda r: (r[2] - r[0], r[3] - r[1]))(box(title))
+    r = place_block(tw + 0.6, th + 0.6)
+    if r:
+        title.SetPosition(pcbnew.VECTOR2I(mm((r[0] + r[2]) / 2), mm((r[1] + r[3]) / 2)))
+        g.AddItem(title)
+        report["title"] = [round((r[0] + r[2]) / 2, 2), round((r[1] + r[3]) / 2, 2)]
+    else:
+        b.Delete(title)
+pcbnew.SaveBoard(cfg["pcb"], b)
+json.dump(report, open(cfg["report"], "w", encoding="utf-8"))
+'''
+
+
+def board_title(spec: dict) -> str:
+    pr = spec.get("project", {})
+    return f'{pr.get("name", "")} Rev {pr.get("revision", "")}'.strip()
+
+
+def labels(spec: dict) -> dict[str, str]:
+    return {c["id"].upper(): c["silk_label"] for c in spec.get("connectors", []) if c.get("silk_label")}
+
+
+def run_silkscreen(kdir: Path, name: str, spec: dict, repo: Path, kicad_python: str) -> dict:
+    """Write the logo footprint, place labels, title and logo on <kdir>/<name>.kicad_pcb; return the report."""
+    ss = spec.get("mechanical", {}).get("silkscreen", {}) or {}
+    cfg = {"pcb": str(kdir / f"{name}.kicad_pcb"), "group": GROUP, "labels": labels(spec),
+           "title": board_title(spec), "size": TEXT_MM, "stroke": STROKE_MM,
+           "title_size": ss.get("title_mm", 1.5)}
+    if ss.get("logo"):
+        png = (repo / ss["logo"]).resolve()
+        lib = kdir / f"{name}.pretty"
+        lib.mkdir(exist_ok=True)
+        lname = f"LOGO_{png.stem}"
+        (lib / f"{lname}.kicad_mod").write_text(logo_footprint(png, float(ss.get("logo_width_mm", 18)), lname),
+                                                 encoding="utf-8", newline="\n")
+        cfg.update(logo_lib=str(lib), logo_name=lname)
+    tmp = Path(tempfile.mkdtemp(prefix="pcbpipe_silk_"))
+    (tmp / "cfg.json").write_text(json.dumps({**cfg, "report": str(tmp / "report.json")}), encoding="utf-8")
+    (tmp / "place.py").write_text(PLACE_SCRIPT, encoding="utf-8")
+    r = subprocess.run([kicad_python, str(tmp / "place.py"), str(tmp / "cfg.json")], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"silkscreen placement failed:\n{r.stderr[-2000:]}")
+    return json.loads((tmp / "report.json").read_text(encoding="utf-8"))

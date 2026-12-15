@@ -15,6 +15,9 @@ Rules (parameters in `LayoutRules`):
 - LAY angle: no track bend sharper than `max_bend_deg` (45 degrees: no 90 degree corner) where two
   segments of one net meet away from a pad or via, and no zone or rule-area outline corner sharper
   than 45 degrees (zones are drawn with chamfered corners). User rule, FRONT_BOARD 2026-12-15.
+- LAY silk: every connector with a `silk_label` in the spec has that text on the silkscreen within
+  `silk_mm` of its courtyard; the board name and revision ("<name> Rev <revision>") are printed;
+  a logo footprint (reference LOGO*) is on the board when the spec gives `mechanical.silkscreen.logo`.
 - DRC: the KiCad DRC violations, grouped by type.
 """
 
@@ -37,7 +40,7 @@ b = pcbnew.LoadBoard(sys.argv[1])
 to = pcbnew.ToMM
 bb = b.GetBoardEdgesBoundingBox()
 out = {"outline": [to(bb.GetLeft()), to(bb.GetTop()), to(bb.GetRight()), to(bb.GetBottom())],
-       "footprints": {}, "tracks": [], "classes": {}, "vias": [], "zones": []}
+       "footprints": {}, "tracks": [], "classes": {}, "vias": [], "zones": [], "texts": []}
 for fp in b.GetFootprints():
     pads = {}
     for p in fp.Pads():
@@ -45,8 +48,20 @@ for fp in b.GetFootprints():
         pads.setdefault(p.GetNumber(), []).append({"x": to(pos.x), "y": to(pos.y), "net": p.GetNetname(),
                                                    "r": to(max(size.GetWidth(), size.GetHeight())) / 2})
     pos = fp.GetPosition()
+    c = fp.GetCourtyard(pcbnew.F_CrtYd).BBox()
+    if c.GetWidth() == 0:
+        c = fp.GetBoundingBox(False)
     out["footprints"][fp.GetReference()] = {"x": to(pos.x), "y": to(pos.y), "pads": pads,
-                                            "value": fp.GetValue()}
+                                            "value": fp.GetValue(),
+                                            "courtyard": [to(c.GetLeft()), to(c.GetTop()), to(c.GetRight()), to(c.GetBottom())]}
+def _texts(items):
+    for d in items:
+        if d.GetClass() in ("PCB_TEXT", "PCB_TEXTBOX") and d.GetLayer() == pcbnew.F_SilkS:
+            r = d.GetBoundingBox()
+            out["texts"].append({"text": d.GetShownText(True), "box": [to(r.GetLeft()), to(r.GetTop()), to(r.GetRight()), to(r.GetBottom())]})
+_texts(b.GetDrawings())
+for g in b.Groups():
+    _texts(g.GetItems())
 for t in b.GetTracks():
     if t.GetClass() == "PCB_VIA":
         q = t.GetPosition()
@@ -72,6 +87,7 @@ class LayoutRules:
     decoupling_mm: float = 5.0      # capacitor pad to the IC supply pin it decouples
     esd_mm: float = 15.0            # ESD diode pad to the connector pin it protects
     max_bend_deg: float = 45.0      # sharpest track bend / zone corner turn allowed
+    silk_mm: float = 8.0            # connector label to the connector courtyard
 
 
 def read_board(pcb: Path, kicad_cli: str) -> dict:
@@ -239,6 +255,43 @@ def check_angles(board: dict, findings: Findings, rules: LayoutRules = LayoutRul
                      "layout", suggestion="draw zone outlines with 45 degree chamfered corners")
 
 
+def check_silkscreen(board: dict, spec: dict, findings: Findings, rules: LayoutRules = LayoutRules()):
+    """LAY silk: connector labels next to their connector, board name and revision, logo."""
+    texts = {}
+    for t in board.get("texts", []):
+        texts.setdefault(t["text"].strip(), []).append(t["box"])
+    fps = board["footprints"]
+    missing, far = [], []
+    for c in spec.get("connectors", []):
+        lab, ref = c.get("silk_label"), c["id"].upper()
+        if not lab or ref not in fps or "courtyard" not in fps[ref]:
+            continue
+        l, tp, r, bt = fps[ref]["courtyard"]
+        boxes = texts.get(lab, [])
+        if not boxes:
+            missing.append(f"{ref} '{lab}'")
+            continue
+        d = min(math.hypot(max(l - b_[2], 0, b_[0] - r), max(tp - b_[3], 0, b_[1] - bt)) for b_ in boxes)
+        if d > rules.silk_mm:
+            far.append(f"{ref} {d:.1f} mm")
+    if missing or far:
+        findings.add("LAY", "minor", f"{len(missing) + len(far)} connector label(s) missing or far from their connector",
+                     ["board"], [{"kind": "spec", "rule_id": "LAY-SILK", "spec_path": "connectors[].silk_label",
+                                  "summary": "; ".join(missing + far)[:300]}], "layout",
+                     suggestion="run pcb-pipeline silkscreen, or place the label next to the connector by hand")
+    pr = spec.get("project", {})
+    title = f'{pr.get("name", "")} Rev {pr.get("revision", "")}'
+    if not any(title in t for t in texts):
+        findings.add("LAY", "minor", f"board name and revision '{title}' not on the silkscreen", ["board"],
+                     [{"kind": "spec", "rule_id": "LAY-SILK", "spec_path": "project.name, project.revision",
+                       "summary": "no silkscreen text with the board name and the spec revision"}], "layout",
+                     suggestion="run pcb-pipeline silkscreen after each revision change")
+    if (spec.get("mechanical", {}).get("silkscreen") or {}).get("logo") and not any(r.startswith("LOGO") for r in fps):
+        findings.add("LAY", "minor", "company logo not on the board", ["board"],
+                     [{"kind": "spec", "rule_id": "LAY-SILK", "spec_path": "mechanical.silkscreen.logo",
+                       "summary": "no LOGO footprint"}], "layout", suggestion="run pcb-pipeline silkscreen")
+
+
 def _chains(tracks: list[dict]) -> list[list[dict]]:
     """Connected groups of track segments (shared end points)."""
     key = lambda p: (round(p[0], 3), round(p[1], 3))
@@ -294,6 +347,7 @@ def run_layout_check(kdir: Path, name: str, spec: dict, kicad_cli: str, out: Pat
     findings = Findings(name)
     check_layout(board, comps, pintypes, schematic_blocks(sch), spec, findings, rules)
     check_angles(board, findings, rules)
+    check_silkscreen(board, spec, findings, rules)
     report = run_drc(pcb, kicad_cli, out / "drc.json")
     add_drc(report, findings)
     doc = findings.to_doc()

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -289,7 +290,12 @@ def cmd_report(args) -> int:
 
 
 def _kicad_cli(args) -> str:
-    return args.kicad_cli or _pipeline_config().get("inputs", {}).get("kicad_cli", "kicad-cli")
+    cli = args.kicad_cli or _pipeline_config().get("inputs", {}).get("kicad_cli", "kicad-cli")
+    if shutil.which(cli) or Path(cli).exists():
+        return cli
+    # not on PATH (Windows): the newest installed KiCad
+    found = sorted(Path("C:/Program Files/KiCad").glob("*/bin/kicad-cli.exe"), reverse=True)
+    return str(found[0]) if found else cli
 
 
 def _board_name(kdir: Path, name: str | None) -> str:
@@ -333,6 +339,21 @@ def cmd_layout_check(args) -> int:
     _print_findings(doc)
     print(f"outputs in {args.out}/")
     return 1 if _fails(doc, args.fail_on) else 0
+
+
+def cmd_silkscreen(args) -> int:
+    from .layout_draft import kicad_python
+    from .silkscreen import run_silkscreen
+
+    kdir, spec = Path(args.kicad), load_spec(Path(args.spec))
+    name = _board_name(kdir, args.name)
+    rep = run_silkscreen(kdir, name, spec, Path(args.spec).resolve().parent.parent, kicad_python(_kicad_cli(args)))
+    for ref, (x, y, d) in sorted(rep["labels"].items()):
+        print(f"  label {ref:5s} at {x:7.2f} {y:7.2f} ({d:.1f} mm from the courtyard)")
+    for ref in rep["missing"]:
+        print(f"  no free spot for the label of {ref}: move it by hand")
+    print(f"  title: {rep['title'] or 'NO FREE SPOT'}; logo: {rep['logo'] or 'none'}")
+    return 1 if rep["missing"] or not rep["title"] else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -417,7 +438,8 @@ def main(argv: list[str] | None = None) -> int:
 
     for cmd, fn, hlp in (("layout-init", cmd_layout_init, "create the board from the schematic and the spec "
                                                          "(outline, holes, net classes, rules); never overwrites"),
-                         ("layout-check", cmd_layout_check, "DRC and layout rules (decoupling, ESD, current paths)")):
+                         ("layout-check", cmd_layout_check, "DRC and layout rules (decoupling, ESD, current paths)"),
+                         ("silkscreen", cmd_silkscreen, "connector labels, logo and board name / revision on the silkscreen")):
         lp = sub.add_parser(cmd, help=hlp)
         lp.add_argument("--kicad", default="kicad", help="KiCad project folder (default kicad/)")
         lp.add_argument("--name", help="board name (default: the .kicad_pro in the folder)")

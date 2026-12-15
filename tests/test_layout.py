@@ -1,6 +1,7 @@
 """Phase 3: board creation from a drafted schematic, rules export, layout checks."""
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -145,3 +146,34 @@ def test_angle_rule_flags_90_degree_bends_and_square_zones():
     f = Findings("t")
     lc.check_angles(ok, f)
     assert f.items == []
+
+
+def test_silkscreen_rule_labels_title_logo():
+    spec = {"project": {"name": "B", "revision": "A.1"},
+            "connectors": [{"id": "j1", "silk_label": "PUMP"}],
+            "mechanical": {"silkscreen": {"logo": "logo.png"}}}
+    board = _board(12, 48)
+    board["footprints"]["J1"]["courtyard"] = [48, 28, 52, 32]
+    f = Findings("t")
+    lc.check_silkscreen(board, spec, f)
+    assert len(f.items) == 3                                       # label, title, logo all missing
+    board["texts"] = [{"text": "PUMP", "box": [48, 33, 52, 34]}, {"text": "B Rev A.1", "box": [10, 30, 20, 32]}]
+    board["footprints"]["LOGO1"] = {"x": 0, "y": 0, "pads": {}, "value": "LOGO", "courtyard": [0, 0, 1, 1]}
+    f = Findings("t")
+    lc.check_silkscreen(board, spec, f)
+    assert f.items == []
+
+
+def test_logo_footprint_traces_dark_pixels(tmp_path):
+    from PIL import Image
+    from pcb_pipeline.silkscreen import logo_footprint
+    im = Image.new("RGBA", (100, 40), (235, 245, 255, 255))
+    for x in range(10, 30):
+        for y in range(10, 30):
+            im.putpixel((x, y), (20, 60, 160, 255))                # one dark square
+    png = tmp_path / "logo.png"
+    im.save(png)
+    text = logo_footprint(png, 10.0, "LOGO_test")
+    assert "(attr board_only" in text and text.count("fp_poly") == 1    # 20 identical rows merged
+    xs = [float(v) for v in re.findall(r"\(xy ([-\d.]+) ", text)]
+    assert abs((max(xs) - min(xs)) - 10.0) < 0.01                   # cropped to the logo, 10 mm wide

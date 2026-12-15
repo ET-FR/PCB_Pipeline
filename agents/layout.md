@@ -77,6 +77,11 @@ or a track on a board the user has edited, unless they accept that change.
   draw zone polygons already chamfered, then cut any 90 degree corner left into two 45 degree
   bends (a board script such as FRONT_BOARD `kicad/draft/chamfer.py`). `layout-check` reports
   both as LAY-ANGLE (major).
+- **Silkscreen** (user rule, FRONT_BOARD 2026-12-15): next to every connector, what plugs into it
+  (`silk_label` of the connector in the spec: DRAIN PUMP, VALVE 12V, P1 SUCTION...); the company
+  logo (`mechanical.silkscreen.logo`, a PNG traced into a board-only footprint); the board name and
+  revision ("<name> Rev <revision>", re-run after each revision). `pcb-pipeline silkscreen` places
+  them in free spots; `layout-check` reports what is missing as LAY-SILK.
 - No proof, no finding: a layout finding cites the spec path, the datasheet page or the
   measured distance or width.
 - Net class widths are defaults, not minimums: a Kelvin sense pair on a pump net is thin on
