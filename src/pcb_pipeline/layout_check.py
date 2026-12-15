@@ -300,7 +300,8 @@ def check_project_rules(pro: Path, spec: dict, findings: Findings):
         return
     pats = {(p["pattern"].lstrip("/"), p["netclass"])
             for p in json.loads(pro.read_text(encoding="utf-8")).get("net_settings", {}).get("netclass_patterns", []) or []}
-    want = {(n.lstrip("/"), nc["name"]) for nc in spec.get("design_rules", {}).get("net_classes", []) for n in nc.get("nets", [])}
+    want = {(n.lstrip("/"), nc["name"]) for nc in spec.get("design_rules", {}).get("net_classes", [])
+            if nc.get("name") != "Default" for n in nc.get("nets", [])}       # Default is not a pattern
     missing, extra = sorted(want - pats), sorted(p for p in pats - want if p[1] in {w[1] for w in want})
     if missing or extra:
         findings.add("LAY", "major", f"project net classes differ from the spec ({len(missing)} missing, {len(extra)} unknown)",

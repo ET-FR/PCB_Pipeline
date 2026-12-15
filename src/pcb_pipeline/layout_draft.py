@@ -195,8 +195,11 @@ def write_project_rules(pro: Path, spec: dict, nets: list[str]):
                   "min_clearance": mf.get("min_clearance_mm", 0.16),
                   "min_through_hole_diameter": mf.get("min_drill_mm", 0.3),
                   "min_via_annular_width": mf.get("min_annular_ring_mm", 0.13),
-                  "min_hole_to_hole": 0.5, "min_copper_edge_clearance": 0.2,
-                  "min_silk_clearance": 0.0, "min_text_height": 0.8, "min_text_thickness": 0.15})
+                  "min_hole_to_hole": mf.get("min_hole_to_hole_mm", 0.5),
+                  "min_copper_edge_clearance": mf.get("copper_edge_mm", 0.2),
+                  "min_via_diameter": mf.get("min_via_diameter_mm", 0.5),
+                  "min_silk_clearance": 0.0, "min_text_height": mf.get("silk_min_text_mm", 0.8),
+                  "min_text_thickness": mf.get("silk_min_line_mm", 0.15)})
     data["net_settings"] = net_settings(spec, nets)
     pro.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 

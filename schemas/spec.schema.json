@@ -729,6 +729,49 @@
             },
             "min_annular_ring_mm": {
               "type": "number"
+            },
+            "option": {
+              "type": "string",
+              "description": "Order option the limits belong to, e.g. 'standard 2-layer 1 oz, no extra cost'"
+            },
+            "min_via_drill_mm": {
+              "type": "number",
+              "description": "Smallest via hole without surcharge"
+            },
+            "min_via_diameter_mm": {
+              "type": "number",
+              "description": "Smallest via pad diameter without surcharge"
+            },
+            "min_hole_to_hole_mm": {
+              "type": "number",
+              "description": "Drill edge to drill edge"
+            },
+            "copper_edge_mm": {
+              "type": "number",
+              "description": "Copper to routed board edge"
+            },
+            "silk_min_text_mm": {
+              "type": "number",
+              "description": "Smallest silkscreen text height"
+            },
+            "silk_min_line_mm": {
+              "type": "number",
+              "description": "Smallest silkscreen line / text stroke"
+            },
+            "silk_to_pad_mm": {
+              "type": "number",
+              "description": "Silkscreen to pad clearance"
+            },
+            "finish": {
+              "type": "string",
+              "description": "Surface finish ordered (HASL with lead, lead-free HASL, ENIG, OSP)"
+            },
+            "mask_colour": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string",
+              "description": "Where the limits come from (URL, date)"
             }
           }
         },

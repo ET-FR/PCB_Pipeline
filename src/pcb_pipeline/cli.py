@@ -370,12 +370,16 @@ def cmd_silkscreen(args) -> int:
 
     kdir, spec = Path(args.kicad), load_spec(Path(args.spec))
     name = _board_name(kdir, args.name)
-    rep = run_silkscreen(kdir, name, spec, Path(args.spec).resolve().parent.parent, kicad_python(_kicad_cli(args)))
+    rep = run_silkscreen(kdir, name, spec, Path(args.spec).resolve().parent.parent, kicad_python(_kicad_cli(args)),
+                         references=args.references)
     for ref, (x, y, d) in sorted(rep["labels"].items()):
         print(f"  label {ref:5s} at {x:7.2f} {y:7.2f} ({d:.1f} mm from the courtyard)")
     for ref in rep["missing"]:
         print(f"  no free spot for the label of {ref}: move it by hand")
     print(f"  title: {rep['title'] or 'NO FREE SPOT'}; logo: {rep['logo'] or 'none'}")
+    if args.references:
+        print(f"  references hidden (no free spot at the minimum text height): {len(rep['refs_hidden'])} "
+              f"{' '.join(rep['refs_hidden'][:40])}")
     return 1 if rep["missing"] or not rep["title"] else 0
 
 
@@ -470,6 +474,9 @@ def main(argv: list[str] | None = None) -> int:
         lp.add_argument("--spec", default="design/spec.yaml")
         lp.add_argument("--out", default="out/layout")
         lp.add_argument("--kicad-cli", help="kicad-cli path (default from pipeline.yaml)")
+        if cmd == "silkscreen":
+            lp.add_argument("--references", action="store_true",
+                            help="also set the reference texts to the minimum text height and re-place them")
         if cmd == "layout-post":
             lp.add_argument("--clearance", type=float, default=0.2, help="clearance kept by the 45 degree cuts (mm)")
         if cmd == "layout-init":

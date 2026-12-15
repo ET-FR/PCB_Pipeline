@@ -1,0 +1,26 @@
+# JLCPCB limits for the cheapest standard order: 2 layers FR-4, 1.6 mm, 1 oz outer copper, green mask,
+# HASL with lead (or OSP, stated free). Read on 2026-12-15 from https://jlcpcb.com/capabilities/pcb-capabilities
+# (CAP) and the help articles below; check the quote page (https://cart.jlcpcb.com/quote/) for prices.
+# Copy the `manufacturer` block into design/spec.yaml design_rules; the architect explains any departure.
+manufacturer:
+  name: JLCPCB
+  option: "standard 2-layer FR-4 1.6 mm, 1 oz, green, HASL with lead - no extra cost"
+  min_track_mm: 0.127          # CAP 2-layer 1 oz: 0.10 / 0.10 mm (4 mil); 5 mil kept as margin
+  min_clearance_mm: 0.127
+  min_drill_mm: 0.3            # holes under 0.3 mm cost more (help: in-what-cases-will-there-be-charged-extra, item 4)
+  min_via_drill_mm: 0.3
+  min_via_diameter_mm: 0.45    # CAP: 0.2-0.25 mm holes with via diameter < 0.45 mm cost more
+  min_annular_ring_mm: 0.13    # via ring (0.45 - 0.3) / 2 = 0.075 is accepted; PTH ring 0.18 min, 0.25 recommended
+  min_hole_to_hole_mm: 0.5     # CAP: via to via 0.2, pad hole to pad hole 0.45; 0.5 kept
+  copper_edge_mm: 0.2          # CAP routed edge; parts >= 2.5 mm from the edge for assembly (assembly terms)
+  silk_min_text_mm: 1.0        # CAP: text height >= 1.0 mm, ratio 1:6
+  silk_min_line_mm: 0.15       # CAP: lines under 0.15 mm unreadable
+  silk_to_pad_mm: 0.15
+  finish: HASL with lead       # help/jlcpcb-surface-finish: OSP at no charge; ENIG surcharge; lead-free implied dearer
+  mask_colour: green
+  source: "https://jlcpcb.com/capabilities/pcb-capabilities, read 2026-12-15"
+copper_oz: 1                   # 2 oz is an extra-cost option (help item 8): 1 oz wants wider power copper
+notes:
+  - "1 oz external, IPC-2221 at +20 C rise: 3.2 mm for 7.5 A, 4.7 mm for 10 A; at +30 C: 3.7 mm for 10 A"
+  - "Extra cost: via-in-pad, castellated holes, ENIG, plated edges, non-standard thickness / colour / copper, boards under 30 mm a side (deburring), panels of small boards"
+  - "Router: rounded outline corners cost nothing; inside radius about 0.5 mm (support answer, unofficial)"

@@ -165,7 +165,7 @@ for ref, label in cfg["labels"].items():
     best = None
     t = text(label, 0, 0, cfg["size"])
     for strict in (True, False):
-        for size in (cfg["size"], 0.8):
+        for size in sorted({cfg["size"], max(0.8, cfg["min_text"])}, reverse=True):
             t.SetTextSize(pcbnew.VECTOR2I(mm(size), mm(size)))
             t.SetTextThickness(mm(max(cfg["stroke"], cfg["stroke"] * size / cfg["size"])))
             for ang in (0, 90):
@@ -249,6 +249,48 @@ else:
         report["title"] = [round((r[0] + r[2]) / 2, 2), round((r[1] + r[3]) / 2, 2)]
     else:
         b.Delete(title)
+# ---- reference texts at the minimum height, in the spots left
+report["refs_hidden"] = []
+if cfg.get("references"):
+    silk = [x for x in silk]
+    silk = [box(g2, 0.15) for f in b.GetFootprints() for g2 in f.GraphicalItems() if g2.GetLayer() == pcbnew.F_SilkS]
+    silk += [box(d, 0.15) for d in b.GetDrawings() if d.GetLayer() == pcbnew.F_SilkS]
+    for gg in b.Groups():
+        if gg.GetName() == GROUP:
+            silk += [box(it, 0.15) for it in gg.GetItems()]
+    lf = b.FindFootprintByReference("LOGO1")
+    if lf:
+        silk.append(crt(lf, 0.2))
+    size = cfg["min_text"]
+    for f in sorted(b.GetFootprints(), key=lambda f: f.GetReference()):
+        ref = f.GetReference()
+        if ref.startswith(("H", "LOGO")):
+            continue
+        t = f.Reference()
+        t.SetTextSize(pcbnew.VECTOR2I(mm(size), mm(size)))
+        t.SetTextThickness(mm(cfg["stroke"]))
+        t.SetTextAngleDegrees(0)
+        t.SetKeepUpright(True)
+        t.SetVisible(True)
+        l, tp, r, bt = crt(f)
+        mx, my = (l + r) / 2, (tp + bt) / 2
+        placed = False
+        for d in (0.2, 0.6, 1.0, 1.6, 2.4):
+            w, h = (lambda q: (q[2] - q[0], q[3] - q[1]))(box(t))
+            for x, y in ((mx, tp - d - h / 2), (mx, bt + d + h / 2), (l - d - w / 2, my), (r + d + w / 2, my),
+                         (l + w / 2, tp - d - h / 2), (r - w / 2, tp - d - h / 2), (l + w / 2, bt + d + h / 2),
+                         (r - w / 2, bt + d + h / 2)):
+                t.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+                rb = box(t, 0.05)
+                if ok(rb, ref, False):
+                    silk.append(box(t, 0.15))
+                    placed = True
+                    break
+            if placed:
+                break
+        if not placed:
+            t.SetVisible(False)
+            report["refs_hidden"].append(ref)
 pcbnew.SaveBoard(cfg["pcb"], b)
 json.dump(report, open(cfg["report"], "w", encoding="utf-8"))
 '''
@@ -263,12 +305,18 @@ def labels(spec: dict) -> dict[str, str]:
     return {c["id"].upper(): c["silk_label"] for c in spec.get("connectors", []) if c.get("silk_label")}
 
 
-def run_silkscreen(kdir: Path, name: str, spec: dict, repo: Path, kicad_python: str) -> dict:
-    """Write the logo footprint, place labels, title and logo on <kdir>/<name>.kicad_pcb; return the report."""
+def run_silkscreen(kdir: Path, name: str, spec: dict, repo: Path, kicad_python: str, references: bool = False) -> dict:
+    """Write the logo footprint, place labels, title and logo on <kdir>/<name>.kicad_pcb; return the report.
+    With references, the reference texts are then set to the manufacturer minimum text height and placed
+    in the spots left (hidden when there is none: they stay in the assembly drawing)."""
     ss = spec.get("mechanical", {}).get("silkscreen", {}) or {}
+    mf = spec.get("design_rules", {}).get("manufacturer", {}) or {}
     cfg = {"pcb": str(kdir / f"{name}.kicad_pcb"), "group": GROUP, "labels": labels(spec),
            "title": board_title(spec), "size": TEXT_MM, "stroke": STROKE_MM,
-           "title_size": ss.get("title_mm", 1.5), "knockout": ss.get("labels_knockout", True)}
+           "title_size": ss.get("title_mm", 1.5), "knockout": ss.get("labels_knockout", True),
+           "min_text": mf.get("silk_min_text_mm", 0.8), "references": references}
+    cfg["size"] = max(cfg["size"], cfg["min_text"])
+    cfg["stroke"] = max(cfg["stroke"], mf.get("silk_min_line_mm", STROKE_MM))
     if ss.get("logo"):
         png = (repo / ss["logo"]).resolve()
         lib = kdir / f"{name}.pretty"
