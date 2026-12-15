@@ -18,6 +18,9 @@ Rules (parameters in `LayoutRules`):
 - LAY silk: every connector with a `silk_label` in the spec has that text on the silkscreen within
   `silk_mm` of its courtyard; the board name and revision ("<name> Rev <revision>") are printed;
   a logo footprint (reference LOGO*) is on the board when the spec gives `mechanical.silkscreen.logo`.
+- LAY analog: on the nets of a net class with `analog: true`, every filter capacitor, clamp, pull-down
+  and test point sits on the routed path (no branch: antenna), and the buffer of a connector input is
+  next to that connector (user rule, FRONT_BOARD 2026-12-15). See `check_analog`.
 - LAY rules: the net class patterns of the .kicad_pro match the spec net classes (KiCad 10 on
   Windows rewrote the project file with stale patterns when it closed; fix: layout-init --rules-only).
 - DRC: the KiCad DRC violations, grouped by type.
@@ -90,6 +93,8 @@ class LayoutRules:
     esd_mm: float = 15.0            # ESD diode pad to the connector pin it protects
     max_bend_deg: float = 45.0      # sharpest track bend / zone corner turn allowed
     silk_mm: float = 8.0            # connector label to the connector courtyard
+    analog_front_mm: float = 15.0   # connector pin to the pin of its buffer / amplifier
+    analog_span_mm: float = 35.0    # connector pin to the converter pin (minor beyond)
 
 
 def read_board(pcb: Path, kicad_cli: str) -> dict:
@@ -305,6 +310,146 @@ def check_silkscreen(board: dict, spec: dict, findings: Findings, rules: LayoutR
                        "summary": "no LOGO footprint"}], "layout", suggestion="run pcb-pipeline silkscreen")
 
 
+def _analog_nets(board: dict, spec: dict) -> list[str]:
+    import fnmatch
+    pats = [p for nc in spec.get("design_rules", {}).get("net_classes", []) if nc.get("analog") for p in nc.get("nets", [])]
+    names = sorted({p["net"] for fp in board["footprints"].values() for ps in fp["pads"].values() for p in ps if p["net"]})
+    return [n for n in names if any(fnmatch.fnmatchcase(n, q) or fnmatch.fnmatchcase(n.lstrip("/"), q.lstrip("/")) for q in pats)]
+
+
+def check_analog(board: dict, spec: dict, findings: Findings, rules: LayoutRules = LayoutRules()):
+    """LAY analog (user rule, FRONT_BOARD 2026-12-15), for the nets of a net class with `analog: true`:
+    - in line: every shunt part on the net (filter capacitor, ESD clamp, pull-down, test point: one pad,
+      or two pads with the other on a ground or a power-class rail) sits on the routed path, not on a
+      branch (its pad is a cut point of the track graph). A filter capacitor on a branch is major (the
+      filter is no longer between the line and the converter: an antenna), the others minor;
+    - front end at the connector: from a connector pin, through at most one series part, the first IC
+      that is not a converter (a converter takes four or more inputs through RC filters) is within
+      `analog_front_mm` of the connector pin (a buffer or amplifier far from its connector leaves a long
+      high-impedance line), major; a converter farther than `analog_span_mm` is reported minor.
+    The fix for both: place the chain in signal order, then `pcb-pipeline route-inline` before the autorouter."""
+    nets = _analog_nets(board, spec)
+    if not nets:
+        return
+    dr = spec.get("design_rules", {})
+    rails = {n.lstrip("/") for nc in dr.get("net_classes", []) if nc.get("name", "").lower() == "power" for n in nc.get("nets", [])}
+    fps = board["footprints"]
+    on: dict[str, list] = {}
+    for ref, fp in fps.items():
+        for num, ps in fp["pads"].items():
+            for p in ps:
+                on.setdefault(p["net"], []).append((ref, num, p))
+
+    def rail(n):
+        return _is_ground(n) or n.lstrip("/") in rails
+
+    def shunt(ref, num):
+        pads = fps[ref]["pads"]
+        if ref.startswith(("J", "U")):
+            return False
+        if len(pads) == 1:
+            return True
+        if len(pads) == 2:
+            other = [p for k, ps in pads.items() if k != num for p in ps]
+            return bool(other) and rail(other[0]["net"])
+        return False
+
+    def filter_caps(u):
+        return sum(1 for n in {p["net"] for ps in fps[u]["pads"].values() for p in ps} if n in nets
+                   and any(r.startswith("C") and shunt(r, k) for r, k, _ in on.get(n, [])))
+
+    antennas, side, far, long_ = [], [], [], []
+    key = lambda pt: (round(pt[0], 3), round(pt[1], 3))
+    for net in nets:
+        pads = on.get(net, [])
+        tracks = [t for t in board["tracks"] if t["net"] == net]
+        # ---- in line
+        if len(pads) >= 3 and tracks:
+            adj: dict = {}
+            def link(a, c):
+                adj.setdefault(a, set()).add(c)
+                adj.setdefault(c, set()).add(a)
+            for t in tracks:
+                link(key(t["a"]), key(t["b"]))
+            for t in tracks:                                   # a track end on the middle of a segment (T)
+                for e in list(adj):
+                    if e in (key(t["a"]), key(t["b"])):
+                        continue
+                    ax, ay, bx, by = *t["a"], *t["b"]
+                    dx, dy = bx - ax, by - ay
+                    L = dx * dx + dy * dy or 1e-12
+                    u = max(0.0, min(1.0, ((e[0] - ax) * dx + (e[1] - ay) * dy) / L))
+                    if math.hypot(e[0] - ax - u * dx, e[1] - ay - u * dy) <= t["w"] / 2:
+                        link(e, key(t["a"]))
+                        link(e, key(t["b"]))
+            ends = list(adj)
+            inside: dict = {}
+            for ref, num, p in pads:
+                for e in ends:
+                    if math.hypot(e[0] - p["x"], e[1] - p["y"]) <= p["r"] + 0.02:
+                        link(("pad", ref, num), e)
+                        inside.setdefault(("pad", ref, num), {("pad", ref, num)}).add(e)
+
+            def reach(src, banned):
+                banned = inside.get(banned, {banned})          # the pad and every track end on it
+                seen, todo = {src}, [src]
+                while todo:
+                    n = todo.pop()
+                    for m in adj.get(n, ()):
+                        if m not in banned and m not in seen:
+                            seen.add(m)
+                            todo.append(m)
+                return seen
+            ids = [("pad", r, k) for r, k, _ in pads]
+            if all(i in reach(ids[0], None) for i in ids):                  # the net is routed
+                has_ic = any(r.startswith("U") for r, _, _ in pads)
+                for r, k, _ in pads:
+                    if not shunt(r, k):
+                        continue
+                    me, others = ("pad", r, k), [i for i in ids if i != ("pad", r, k)]
+                    if all(i in reach(others[0], me) for i in others[1:]):
+                        (antennas if r.startswith("C") and has_ic else side).append(f"{r} on {net}")
+        # ---- front end near the connector
+        for jref, jnum, jp in pads:
+            if not jref.startswith("J"):
+                continue
+            reached = [(r, k, p) for r, k, p in pads if r.startswith("U")]
+            for r, k, _ in pads:                                             # through one series part
+                fp = fps[r]["pads"]
+                if r.startswith(("J", "U")) or shunt(r, k) or len(fp) != 2:
+                    continue
+                for k2, ps in fp.items():
+                    if k2 != k:
+                        reached += [(u, kk, pp) for u, kk, pp in on.get(ps[0]["net"], []) if u.startswith("U")]
+            for u, k, up in reached:
+                d = math.hypot(up["x"] - jp["x"], up["y"] - jp["y"])
+                if filter_caps(u) >= 4:
+                    if d > rules.analog_span_mm:
+                        long_.append(f"{jref}.{jnum} to {u}.{k} {d:.0f} mm")
+                elif d > rules.analog_front_mm:
+                    far.append(f"{u}.{k} {d:.0f} mm from {jref}.{jnum} ({net})")
+    if antennas:
+        findings.add("LAY", "major", f"{len(antennas)} filter capacitor(s) on a branch of their analog line (antenna)",
+                     ["board"], [{"kind": "calculation", "rule_id": "LAY-ANALOG",
+                                  "summary": "pad not on the track path between the other pads: " + "; ".join(antennas)[:300]}],
+                     "layout", suggestion="route the line into the capacitor pad, then on to the converter pin: "
+                                          "pcb-pipeline route-inline before the autorouter")
+    if side:
+        findings.add("LAY", "minor", f"{len(side)} clamp / pull-down / test point(s) on a branch of their analog line",
+                     ["board"], [{"kind": "calculation", "rule_id": "LAY-ANALOG", "summary": "; ".join(side)[:300]}],
+                     "layout", suggestion="route the line through the part pad (pcb-pipeline route-inline)")
+    if far:
+        findings.add("LAY", "major", f"{len(far)} analog front-end pin(s) far from their connector", ["board"],
+                     [{"kind": "calculation", "rule_id": "LAY-ANALOG",
+                       "calculation": "; ".join(far)[:300] + f" > {rules.analog_front_mm} mm"}], "layout",
+                     suggestion="place the buffer / amplifier and its parts next to the connector it serves")
+    if long_:
+        findings.add("LAY", "minor", f"{len(long_)} analog input(s) far from their converter", ["board"],
+                     [{"kind": "calculation", "rule_id": "LAY-ANALOG",
+                       "calculation": "; ".join(long_)[:300] + f" > {rules.analog_span_mm} mm"}], "layout",
+                     suggestion="move the converter and its RC filters toward the sources it serves")
+
+
 def check_project_rules(pro: Path, spec: dict, findings: Findings):
     """LAY rules: every spec net class member is assigned to its class in the project file."""
     if not pro.exists():
@@ -378,6 +523,7 @@ def run_layout_check(kdir: Path, name: str, spec: dict, kicad_cli: str, out: Pat
     check_layout(board, comps, pintypes, schematic_blocks(sch), spec, findings, rules)
     check_angles(board, findings, rules)
     check_silkscreen(board, spec, findings, rules)
+    check_analog(board, spec, findings, rules)
     check_project_rules(kdir / f"{name}.kicad_pro", spec, findings)
     report = run_drc(pcb, kicad_cli, out / "drc.json")
     add_drc(report, findings)

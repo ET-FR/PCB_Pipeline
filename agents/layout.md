@@ -23,7 +23,13 @@ or a track on a board the user has edited, unless they accept that change.
   `.kicad_pro`, keepouts in `.kicad_dru`. It refuses to overwrite an existing board.
 - `pcb-pipeline layout-check`: KiCad DRC (with schematic parity) plus the pipeline layout rules:
   decoupling capacitor to its IC supply pin, ESD diode to its connector pin, current path
-  width per net class (sense lines ending on an IC pin are exempt), placement progress.
+  width per net class (sense lines ending on an IC pin are exempt), placement progress, 45 degree
+  bends, silkscreen, analog lines in line and short (LAY-ANALOG).
+- `pcb-pipeline route-inline`: before the autorouter, routes each analog chain (net class with
+  `analog: true`) pad to pad in signal order through its shunt parts, 45 degree bends, locked; a long
+  hop that has no path on the top layer is searched on both layers with vias.
+- `pcb-pipeline route-gaps`: after the autorouter, routes the connections it left open (from the KiCad
+  DRC list) with the same A* router, both layers, class width and clearance.
   Output `out/layout/layout_findings.json` and `layout_report.md`.
 
 ## Steps
@@ -65,6 +71,13 @@ or a track on a board the user has edited, unless they accept that change.
   `--gui.enabled=false --usage_and_diagnostic_data.disable_analytics=true` and the environment
   variable `FREEROUTING__USAGE_AND_DIAGNOSTIC_DATA__DISABLE_ANALYTICS=true`, and check the log
   has no URL.
+- Before the autorouter, after the pours and Kelvin pairs: `pcb-pipeline route-inline` (analog
+  chains in signal order, locked; see Rules).
+- Freerouting with locked tracks: every locked segment must be exactly 0, 45 or 90 degrees, and
+  clear of every pour by the pour's own clearance (not only the class clearance). A segment a little
+  off 45 degrees made Freerouting 2.5.0 loop in "normalizeTraces" (no log line, 100 % CPU, FRONT_BOARD
+  B.5); a locked line too close to a pour made each pass slower and left 35 connections. Run it with a
+  time limit. Then `pcb-pipeline route-gaps` for the few connections left.
 - After the import: `pcb-pipeline layout-post` (micro segments, one-layer vias, 45 degree corners,
   GND islands), widen neck-downs below the manufacturer minimum, add a GND pour on the other
   layer and grid stitching vias, solid zone connection on small through-hole connector ground
@@ -78,6 +91,20 @@ or a track on a board the user has edited, unless they accept that change.
   draw zone polygons already chamfered, then cut any 90 degree corner left into two 45 degree
   bends (a board script such as FRONT_BOARD `kicad/draft/chamfer.py`). `layout-check` reports
   both as LAY-ANGLE (major).
+- **Analog lines** (user rule, FRONT_BOARD 2026-12-15): put every analog net in a net class with
+  `analog: true` (signals from a sensor connector to the ADC pin, buffer outputs, sense amplifier
+  outputs, RC filter nodes). Then:
+  - placement follows the signal: connector, ESD clamp and pull-down at the connector, the buffer /
+    amplifier of that input and its parts in the same group right next to the connector (the
+    schematic block of the input holds them all), the RC filters next to the converter pins, in the
+    order of the pins; the converter itself between its sources, so the lines stay short. A long run
+    is acceptable only after a low-impedance output (buffer, sense amplifier), never before it;
+  - routing: the line goes into each filter capacitor, clamp, test point pad, then on to the converter
+    pin. An autorouter connects the pads by the shortest tree and leaves the capacitor on a branch (an
+    antenna, the filter no longer between the line and the pin): run `pcb-pipeline route-inline` after
+    the placement and before the autorouter, it routes each local chain in signal order and locks it;
+  - `layout-check` reports LAY-ANALOG: filter capacitor on a branch, buffer far from its connector
+    (major), clamp / test point on a branch, converter far from an input (minor).
 - **Silkscreen** (user rule, FRONT_BOARD 2026-12-15): next to every connector, what plugs into it
   (`silk_label` of the connector in the spec: DRAIN PUMP, VALVE 12V, P1 SUCTION...), in negative,
   between the connector and the nearest board edge, centred on it (leave about 2 mm from the

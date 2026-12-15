@@ -246,3 +246,47 @@ def test_silkscreen_label_must_sit_between_connector_and_edge():
     f = Findings("t")
     lc.check_silkscreen(board, spec, f)
     assert len(f.items) == 1 and "bottom edge" in f.items[0]["evidence"][0]["summary"]
+
+
+def _analog_board(cap_on_path: bool):
+    """R1.2 -> C1.1 -> U1.1 on net /A; C1.2 on GND. With cap_on_path the track goes through C1.1."""
+    pad = lambda x, y, net: [{"x": x, "y": y, "net": net, "r": 0.4}]
+    fps = {"R1": {"x": 0, "y": 0, "pads": {"1": pad(0, 0, "/IN"), "2": pad(2, 0, "/A")}, "courtyard": [-1, -1, 3, 1]},
+           "C1": {"x": 4, "y": 0, "pads": {"1": pad(4, 0, "/A"), "2": pad(4, 2, "GND")}, "courtyard": [3, -1, 5, 3]},
+           "U1": {"x": 8, "y": 0, "pads": {"1": pad(8, 0, "/A"), "2": pad(8, 1, "GND")}, "courtyard": [7, -1, 9, 2]}}
+    if cap_on_path:
+        tracks = [{"net": "/A", "a": [2, 0], "b": [4, 0], "w": 0.2, "layer": "F.Cu", "cls": "Analog"},
+                  {"net": "/A", "a": [4, 0], "b": [8, 0], "w": 0.2, "layer": "F.Cu", "cls": "Analog"}]
+    else:
+        tracks = [{"net": "/A", "a": [2, 0], "b": [3, -1], "w": 0.2, "layer": "F.Cu", "cls": "Analog"},
+                  {"net": "/A", "a": [3, -1], "b": [8, -1], "w": 0.2, "layer": "F.Cu", "cls": "Analog"},
+                  {"net": "/A", "a": [8, -1], "b": [8, 0], "w": 0.2, "layer": "F.Cu", "cls": "Analog"},
+                  {"net": "/A", "a": [4, -1], "b": [4, 0], "w": 0.2, "layer": "F.Cu", "cls": "Analog"}]
+    return {"outline": [-5, -5, 20, 10], "footprints": fps, "tracks": tracks, "vias": [], "zones": [], "texts": []}
+
+
+ANALOG_SPEC = {"design_rules": {"net_classes": [{"name": "Analog", "analog": True, "nets": ["/A", "/IN"]}]}}
+
+
+def test_analog_filter_cap_on_a_branch_is_major():
+    f = Findings("t")
+    lc.check_analog(_analog_board(False), ANALOG_SPEC, f)
+    assert len(f.items) == 1 and f.items[0]["severity"] == "major" and "C1 on /A" in f.items[0]["evidence"][0]["summary"]
+
+
+def test_analog_filter_cap_in_line_passes():
+    f = Findings("t")
+    lc.check_analog(_analog_board(True), ANALOG_SPEC, f)
+    assert f.items == []
+
+
+def test_analog_buffer_far_from_connector_is_major():
+    pad = lambda x, y, net: [{"x": x, "y": y, "net": net, "r": 0.4}]
+    board = {"outline": [0, 0, 100, 100], "tracks": [], "vias": [], "zones": [], "texts": [], "footprints": {
+        "J1": {"x": 0, "y": 0, "pads": {"1": pad(0, 0, "/S")}, "courtyard": [-1, -1, 1, 1]},
+        "R1": {"x": 2, "y": 0, "pads": {"1": pad(2, 0, "/S"), "2": pad(3, 0, "/S_IN")}, "courtyard": [1, -1, 4, 1]},
+        "U1": {"x": 60, "y": 0, "pads": {"3": pad(60, 0, "/S_IN"), "4": pad(60, 1, "GND")}, "courtyard": [59, -1, 61, 2]}}}
+    spec = {"design_rules": {"net_classes": [{"name": "Analog", "analog": True, "nets": ["/S*"]}]}}
+    f = Findings("t")
+    lc.check_analog(board, spec, f)
+    assert len(f.items) == 1 and f.items[0]["severity"] == "major" and "U1.3 60 mm from J1.1" in f.items[0]["evidence"][0]["calculation"]

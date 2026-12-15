@@ -47,3 +47,28 @@ notes:
     author: agent:layout
     status: accepted
     created: "2026-12-15"
+  - id: N-20261215-105
+    scope: pipeline
+    kind: pitfall
+    topic: layout/analog
+    statement: "Analog lines: Freerouting joins the pads of a net by the shortest tree, so on FRONT_BOARD B.5 all seven ADC filter capacitors (1 kOhm + 100 nF before each TLA2528 input) hung on a branch of the line (antenna: the line went R -> ADC pin, the capacitor on a stub), and the test points of the sense amplifier outputs too; the P1/P2 op amp followers were placed 70 mm from their connectors (109 mm of high-impedance line on P2). Since then: analog net class (analog: true), buffer and its parts in the block of its connector and placed next to it, RC filters next to the converter pins in pin order, route-inline before the autorouter (chain in signal order, locked), layout-check LAY-ANALOG."
+    evidence:
+      - kind: user
+        summary: "Thomas Evenat, 2026-12-15: U10 et ses composants dans le block avec P1 et P2; lignes analogiques les moins longues possible; les signaux analogiques doivent passer dans les filtres puis aller a l'ADC (antennes avec les filtres)."
+      - kind: calculation
+        summary: "FRONT_BOARD 7d9a80b, track graph per net: C27..C33 not on the path between R25..R31 and U7 (7/7), TP10 / TP11 on branches; /P2_OUT routed 109.5 mm, pads span 80.7 mm."
+    author: agent:layout
+    status: proposed
+    created: "2026-12-15"
+  - id: N-20261215-106
+    scope: pipeline
+    kind: pitfall
+    topic: layout/routing
+    statement: "Freerouting 2.5.0 (45 degree mode) with locked pre-routed tracks: (1) a locked segment a little off 45 degrees (a line ending on the exact pad centre, off the routing grid) made it loop in BasicBoard.normalizeTraces for 30 min without a log line; (2) locked lines 0.21 mm from a pour whose clearance is 0.3 mm stayed as violations, each pass got slower (200 s) and 35 connections stayed open. Fixed in route-inline (lines end on the grid point inside the pad, pours keep their own clearance, zones refilled before saving); route.py of FRONT_BOARD has a 20 min limit; route-gaps closes the last connections."
+    evidence:
+      - kind: calculation
+        summary: "FRONT_BOARD out/layout/freerouting.log 2026-12-15 13:11 (normalizeTraces ANA1_IN, then silence) and 14:08-14:27 (passes 10-13 at 88-270 s, 35-38 unrouted, 16 violations); after the fixes: 22 passes, 2 open, closed by route-gaps."
+    author: agent:layout
+    status: proposed
+    created: "2026-12-15"
+

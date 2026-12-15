@@ -348,6 +348,45 @@ def cmd_layout_check(args) -> int:
     return 1 if _fails(doc, args.fail_on) else 0
 
 
+def cmd_route_inline(args) -> int:
+    from .layout_draft import kicad_python
+    from .route_inline import analog_classes, run_route_inline
+
+    kdir, spec = Path(args.kicad), load_spec(Path(args.spec))
+    if not analog_classes(spec):
+        print("no net class with analog: true in design_rules.net_classes: nothing to route")
+        return 1
+    name = _board_name(kdir, args.name)
+    rep = run_route_inline(kdir, name, spec, kicad_python(_kicad_cli(args)), local_mm=args.local)
+    for r in rep["routed"]:
+        print("  in line:", r)
+    for s in rep["skipped"]:
+        print("  skipped:", s)
+    for f in rep["failed"]:
+        print("  FAILED:", f)
+    for h in rep.get("left", []):
+        print("  hop left to the autorouter (no path on the top layer):", h)
+    print(f"analog chains routed in line: {len(rep['routed'])}, failed: {len(rep['failed'])}, "
+          f"locked segments: {rep['tracks']}, vias: {rep.get('vias', 0)}")
+    return 1 if rep["failed"] else 0
+
+
+def cmd_route_gaps(args) -> int:
+    from .layout_draft import kicad_python
+    from .route_inline import run_route_gaps
+
+    kdir, spec = Path(args.kicad), load_spec(Path(args.spec))
+    name = _board_name(kdir, args.name)
+    cli = _kicad_cli(args)
+    rep = run_route_gaps(kdir, name, spec, kicad_python(cli), cli, Path(args.out))
+    for c in rep["closed"]:
+        print("  closed:", c)
+    for o in rep["open"]:
+        print("  still open:", o)
+    print(f"connections closed: {len(rep['closed'])}, still open: {len(rep['open'])}, vias: {rep.get('vias', 0)}")
+    return 1 if rep["open"] else 0
+
+
 def cmd_layout_post(args) -> int:
     from .layout_draft import kicad_python
     from .layout_post import run_layout_post
@@ -470,6 +509,10 @@ def main(argv: list[str] | None = None) -> int:
                                                          "(outline, holes, net classes, rules); never overwrites"),
                          ("layout-check", cmd_layout_check, "DRC and layout rules (decoupling, ESD, current paths)"),
                          ("silkscreen", cmd_silkscreen, "connector labels, logo and board name / revision on the silkscreen"),
+                         ("route-inline", cmd_route_inline, "before autorouting: route each analog chain through its "
+                                                            "filter / clamp / test point in signal order, locked"),
+                         ("route-gaps", cmd_route_gaps, "after autorouting: route the connections left open "
+                                                        "(A*, both layers, 45 degrees)"),
                          ("layout-post", cmd_layout_post, "after autorouting: micro segments, one-layer vias, 45 degree corners, GND islands")):
         lp = sub.add_parser(cmd, help=hlp)
         lp.add_argument("--kicad", default="kicad", help="KiCad project folder (default kicad/)")
@@ -480,6 +523,9 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "silkscreen":
             lp.add_argument("--references", action="store_true",
                             help="also set the reference texts to the minimum text height and re-place them")
+        if cmd == "route-inline":
+            lp.add_argument("--local", type=float, default=1000.0,
+                            help="route the chain only while the next pad is within this distance (mm); default: whole chain")
         if cmd == "layout-post":
             lp.add_argument("--clearance", type=float, default=0.2, help="clearance kept by the 45 degree cuts (mm)")
         if cmd == "layout-init":

@@ -827,6 +827,10 @@
               "max_current_a": {
                 "type": "number",
                 "description": "Used to size tracks"
+              },
+              "analog": {
+                "type": "boolean",
+                "description": "Analog lines: route-inline routes each chain through its filter / clamp / test point in signal order before the autorouter; layout-check LAY-ANALOG checks it and the buffer distance to the connector"
               }
             }
           }

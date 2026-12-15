@@ -88,6 +88,16 @@ rules:
     description: Net class vias keep the manufacturer annular ring and drill limits (design_rules).
     severity: major
 
+  - id: LAY-ANALOG
+    description: >-
+      Analog nets (net class with analog true) pass through every filter capacitor, clamp, pull-down and
+      test point on their way to the converter (no branch, no antenna); the buffer of a connector input
+      sits next to its connector; analog lines as short as the placement allows.
+    severity: major       # filter capacitor on a branch, buffer far from its connector; others minor
+    params:
+      analog_front_mm: 15
+      analog_span_mm: 35
+
   - id: RAT-004
     description: Every selected part has a component sheet, otherwise its ratings are not checked.
     severity: minor
