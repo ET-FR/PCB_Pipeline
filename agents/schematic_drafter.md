@@ -99,6 +99,15 @@ prj.save()
    J1`). Frames never overlap each other, other blocks' parts or the title block;
    `Project.issues()` checks it. Plan the page as rows of blocks; the bottom-right corner
    is the title block.
+   - A block is a circuit around its main part (IC, connector, module, relay). Support parts
+     go in the block of the circuit they serve, never in a block of their own: the
+     auto-program transistors in the MCU block, a gate pull-down or a gate resistor in its
+     driver channel, a USB-C shell RC in the USB block, an ADC input filter in the block of
+     the signal source, a PTC in the block of the switch it protects, a snubber next to its
+     triac. Review fixes go where the circuit is, not in a "review" block. `Project.issues()`
+     reports a frame without a main part (`ANCHOR_REF`; a transistor counts as the main part of
+     a discrete stage of at least `DISCRETE_MIN` parts). (User, MAINCONTROLLER_V5 review,
+     2026-12-16.)
 
 ## Layout rule, connector photos (from the user, FRONT_BOARD review, 2026-12-14)
 8. **A photo next to every connector.** Each connector symbol has a small photo of the part

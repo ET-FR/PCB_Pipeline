@@ -53,6 +53,13 @@ def lib_to_screen(v: tuple[float, float], rotation: float) -> tuple[float, float
     return _rot((v[0], -v[1]), -rotation)
 
 
+# Reference prefixes of the main part a block is built around (drafting rule 7: no block of support parts only).
+# A transistor is the main part of a discrete stage (power switch and its driver) from DISCRETE_MIN parts on;
+# fewer (an auto-program pair and its resistors) are support parts of another block.
+ANCHOR_REF = r"(U|IC|J|P|CN|K|SW|H|MH|BT|M|LS|DS|MOD|A|TP)\d"
+DISCRETE_MIN = 5
+
+
 @dataclass
 class Conn:
     ref: str
@@ -508,6 +515,13 @@ class Sheet:
                 g = self.group_of.get(o) or self.group_of.get(n)
                 if g and g != a and bx[0] < fa[2] and fa[0] < bx[2] and bx[1] < fa[3] and fa[1] < bx[3]:
                     issues.append((f"frame {a}", n))
+        for g in frames:                            # a block is a circuit around its main part, not a few support parts
+            refs = [r for r, grp in self.group_of.items() if grp == g and r in self.placed]
+            discrete = len(refs) >= DISCRETE_MIN and any(re.match(r"Q\d", r) for r in refs)
+            if refs and not discrete and not any(re.match(ANCHOR_REF, r) for r in refs):
+                issues.append((f"frame {g}", f"no main part (IC, connector, module, discrete stage) in "
+                                             f"{', '.join(sorted(refs))}: "
+                                             "draw these parts in the block of the circuit they serve"))
         self.frames = frames
         return issues
 

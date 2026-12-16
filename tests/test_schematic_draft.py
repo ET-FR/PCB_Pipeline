@@ -108,7 +108,7 @@ def test_wires_junctions_net_names_and_frames(tmp_path):
     y = (s.pin_point("R1", "2")[1] + s.pin_point("R2", "1")[1]) / 2
     s.wire((101.6, y), ("C1", "1"), "MID", via=[(127.0, y)])     # T on the R1-R2 wire: junction
     prj.save()
-    assert not prj.issues()
+    assert [i[1] for i in prj.issues()] == ["frame Divider"]          # support parts only: no main part
     t = (tmp_path / "W.kicad_sch").read_text(encoding="utf-8")
     assert "(junction" in t
     assert '(label "MID"' in t                                      # net name on a wire, not a pin name
